@@ -45,6 +45,7 @@ public static class ChartProbe
 }
 
 // The file written by probe.sh prepare. Every capture in one directory reads the same request.
+// probe.sh checks the same limits before copying; keep both in step.
 internal sealed class Request
 {
     public readonly string Chart, Frames, Log, Label, Sha;
@@ -69,13 +70,15 @@ internal sealed class Request
         if (values.TryGetValue("shots", out string shots))
         {
             Shots = shots.Split(' ').Select(t => double.Parse(t, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
-            if (Shots.Length > 20 || Shots[0] < 0 || !(Shots[Shots.Length - 1] < 36000) || Shots.Skip(1).Zip(Shots, (b, a) => b - a).Any(gap => !(gap >= .5)))
-                throw new ArgumentException("use up to 20 increasing shot times at least 0.5 seconds apart");
+            if (Shots.Length > 20 || Shots[0] < 0 || !(Shots[Shots.Length - 1] < 36000) || Shots.Skip(1).Zip(Shots, (b, a) => b - a).Any(gap => !(gap >= .5 - 1e-9)))
+                throw new ArgumentException("use up to 20 increasing shot times below 36000, at least 0.5 seconds apart");
         }
         From = Shots?[0] ?? Number("from");
         To = Shots?[Shots.Length - 1] ?? Number("to");
         Settle = Number("settle");
-        if (!(From >= 0 && (Shots != null || To > From) && To < 36000 && Settle >= 1 && Settle <= 600)) throw new ArgumentException("bad range or settle time");
+        if (!(From >= 0 && (Shots != null || To > From) && To < 36000 && Settle >= 1 && Settle <= 600))
+            throw new ArgumentException("use 0 <= from < to < 36000 and settle from 1 to 600");
+        if (values["uncapped"] != "0" && values["uncapped"] != "1") throw new ArgumentException("uncapped must be 0 or 1");
         Uncapped = values["uncapped"] == "1";
         Sha = values["sha256"];
         Label = label;
@@ -302,7 +305,7 @@ internal sealed class ProbeRunner : MonoBehaviour
             Log(F($"song loaded ms={Ms(Clock.GetTimestamp() - open):F3} length={clip.length:F3} state={clip.loadState}"));
         }
         yield return new WaitForSecondsRealtime((float)request.Settle);
-        if (editor.notificationPopupContainer.activeSelf) 
+        if (editor.notificationPopupContainer.activeSelf)
             Log("warning: an editor message is open and may cover the chart: " + editor.notificationPopupContent.text.Replace('\n', ' '));
         Log("ready");
     }

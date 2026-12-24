@@ -12,7 +12,7 @@ The build finds the default Steam folder on macOS and Linux. Set `GameDir` for a
 
 ## Capture
 
-1. Copy the chart and choose the range in song seconds. The whole folder that holds the chart is copied, so keep the chart in its own folder.
+1. Choose the range in song seconds, from 0 to below 36000. The script copies the whole folder that holds the chart, so keep the chart in its own folder.
 
    ```sh
    tests/ChartProbe/probe.sh prepare "/path/to/chart/level.adofai" 60 90 /tmp/probe-level
@@ -32,6 +32,8 @@ The build finds the default Steam folder on macOS and Linux. Set `GameDir` for a
    ```sh
    tests/ChartProbe/probe.sh verify /tmp/probe-level
    ```
+
+   `verify` succeeds when the original and copied `.adofai` files still match the hash taken by `prepare`, there is at least one capture, and every capture has `RESULT PASS` and a non-empty `.tsv`. A failed capture makes it fail even if a later one passed. It prints the main log lines for you to read. It does not check songs, images or other chart files, look inside the `.tsv` or screenshots, or compare captures with each other.
 
 6. Remove the launch options and `Mods/ChartProbe`.
 
@@ -68,6 +70,6 @@ The probe gives up after 180 seconds without the main menu, 120 without the edit
 
 - Compare `setup`, `system` and `mods` between captures first. Only the mod under test should differ.
 - By default VSync and the FPS limit are off for that session. Set `Uncapped=0` when running `prepare` to keep the player's settings.
-- `chart loaded` means the editor finished opening the chart. `song loaded` means its audio clip is available. The probe cannot see textures that a mod still loads in the background. Raise `Settle` (default 5 seconds) if images appear late.
+- `chart loaded` means the editor finished opening the chart. `song loaded` means its audio clip is available. The probe cannot see textures that a mod still loads in the background. Raise `Settle` (1 to 600 seconds, default 5) if images appear late.
 - The operating system and Potato's texture cache make later loads faster. Do not treat the first and later loads as equal.
-- The probe opens only the copy and never saves it. `verify` confirms that the original and copied `.adofai` files are unchanged. The last opened file, last used folder, autoplay, VSync and FPS limit are restored before the game quits. A crash or force quit skips this.
+- The probe opens only the copy and never saves it. The last opened file, last used folder, autoplay, VSync and FPS limit are restored before the game quits. A crash or force quit skips this.
