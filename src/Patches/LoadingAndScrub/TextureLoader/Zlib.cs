@@ -113,7 +113,7 @@ internal sealed unsafe class Zlib : IDisposable
     public void Dispose()
     {
         if (state == null) return;
-        inflateEnd(state);
-        Release();
+        try { inflateEnd(state); }
+        finally { Release(); }
     }
 }

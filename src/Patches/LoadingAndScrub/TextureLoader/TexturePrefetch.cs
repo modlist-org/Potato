@@ -15,7 +15,8 @@ namespace Potato;
 // Loads a chart's images before the game asks for them. Workers fill the memory of real textures, from the disk cache or
 // by decoding the file, and the main thread uploads each one as it completes. LoadTexture then returns the finished
 // texture. Images that no decoder here takes go through the game's own LoadTexture in the main thread's idle time.
-// Linux decodes with its own libpng and libturbojpeg. Windows and macOS have neither, and use the managed decoders.
+// Linux decodes with its own libpng and libturbojpeg. Windows and macOS have neither, and use the managed decoders,
+// on macOS with the system's libz for the checksums and compressed data of PNG files.
 internal sealed class TexturePrefetch
 {
     private static TexturePrefetch current;
