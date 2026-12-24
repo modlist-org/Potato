@@ -1,86 +1,118 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
+using HarmonyLib;
 using Potato;
+using UnityEngine;
 using Image = Potato.TexturePrefetch.Image;
 using Step = Potato.TexturePrefetch.Step;
 
-// The read-ahead queue and its memory bounds, without workers, files or textures.
+// The read-ahead queue and its memory bounds, without workers or files. Only creating and uploading a texture is replaced.
 // Every image counts as cached, so no sample is decoded.
 internal static class TextureBounds
 {
-    private const BindingFlags Fields = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+    private const long Unlimited = long.MaxValue;
     private static readonly List<int> started = new();
+    [DllImport("__Internal")]
+    private static extern void mono_add_internal_call(string name, Frame callback);
+    private delegate int Frame();
+    private static int frame;
+    private static readonly Frame Now = () => frame;
 
     private static T Get<T>(TexturePrefetch batch, string name) => (T)typeof(TexturePrefetch).GetField(name, Fields).GetValue(batch);
     private static void Set(TexturePrefetch batch, string name, object value) => typeof(TexturePrefetch).GetField(name, Fields).SetValue(batch, value);
+    private static object Call(TexturePrefetch batch, string name, params object[] values) =>
+        typeof(TexturePrefetch).GetMethod(name, Fields).Invoke(batch, values);
 
-    private static void Start(TexturePrefetch batch, Image image)
+    private static bool Create(Image __0, ref IntPtr __result)
     {
-        started.Add(image.Order);
-        image.Step = Step.Decode;
-        Set(batch, "reserved", Get<long>(batch, "reserved") + image.Size);
-        // Nothing else would finish the image the caller waits for.
-        if (ReferenceEquals(Get<Image>(batch, "wanted"), image)) Finish(batch, image);
+        started.Add(__0.Order);
+        __result = (IntPtr)1;
+        return false;
     }
 
-    // Decoded, uploaded and taken by the render thread.
-    private static void Finish(TexturePrefetch batch, Image image)
-    {
-        image.Step = Step.Ready;
-        image.Held = image.Size;
-        Set(batch, "reserved", Get<long>(batch, "reserved") - image.Size);
-        Set(batch, "held", Get<long>(batch, "held") + image.Size);
-    }
+    private static bool Upload() => false;
 
     internal static void Check()
     {
-        Bounded();
-        Roomy();
-        Console.WriteLine("Texture read-ahead bounds");
+        mono_add_internal_call("UnityEngine.Time::get_frameCount", Now);
+        var harmony = new Harmony("tests.texture-bounds");
+        void Replace(Type type, string name, string with) => harmony.Patch(AccessTools.DeclaredMethod(type, name),
+            prefix: new HarmonyMethod(typeof(TextureBounds), with));
+        try
+        {
+            Replace(typeof(TexturePrefetch), "Create", nameof(Create));
+            Replace(typeof(TexturePrefetch), "Upload", nameof(Upload));
+            Bounded();
+            Roomy();
+        }
+        finally { harmony.UnpatchAll(harmony.Id); }
+        Console.WriteLine("Texture read-ahead bounds PASS");
     }
 
     // The budget holds two images and the limit three. The last image is above the limit on its own.
     private static void Bounded()
     {
-        var (batch, images) = Create(80, 120, 40, 40, 40, 40, 40, 40, 40, 400);
+        var (batch, images) = Batch(80, 120, 40, 40, 40, 40, 40, 40, 40, 400);
         Pump(batch, images, 0, 1);
-        Finish(batch, images[0]);
-        Finish(batch, images[1]);
-        Pump(batch, images, 2);
-        Finish(batch, images[2]);
+        Memory(batch, 80, 0);
+        Decode(batch, images[0], images[1]);
+        // An upload the render thread may not have taken counts twice.
         Pump(batch, images);
+        Memory(batch, 80, 80);
+        frame += 2;
+        Pump(batch, images, 2);
+        Decode(batch, images[2]);
+        Pump(batch, images);
+        frame += 2;
+        Pump(batch, images);
+        Memory(batch, 0, 120);
         // Requests go past a full limit, and only they do.
         Take(batch, images, 7, 7);
+        Memory(batch, 400, 120);
         Take(batch, images, 5, 5);
+        frame += 2;
         // Every image taken makes room for the next one in chart order.
         Take(batch, images, 0, 3);
-        Finish(batch, images[3]);
         Take(batch, images, 1, 4);
-        Finish(batch, images[4]);
-        Take(batch, images, 2, 6);
-        Finish(batch, images[6]);
+        Take(batch, images, 2);
+        Decode(batch, images[3], images[4]);
+        Pump(batch, images);
+        frame += 2;
+        Pump(batch, images, 6);
+        Decode(batch, images[6]);
         foreach (int left in new[] { 3, 4, 6 }) Take(batch, images, left);
-        Require(Get<long>(batch, "held") == 0 && Get<long>(batch, "reserved") == 0, "memory not returned");
+        frame += 2;
+        Pump(batch, images);
+        Memory(batch, 0, 0);
     }
 
-    // Everything fits the limit: the largest go first, and smaller ones fill the rest of the budget.
+    // Everything fits: the largest go first, and smaller ones fill the rest of the budget.
     private static void Roomy()
     {
-        var (batch, images) = Create(80, 1000, 20, 40, 60, 28);
+        var (batch, images) = Batch(80, Unlimited, 20, 40, 60, 28);
         Pump(batch, images, 2, 0);
-        Finish(batch, images[2]);
-        Pump(batch, images, 1);
-        Finish(batch, images[1]);
-        Pump(batch, images, 3);
+        Decode(batch, images[2]);
+        images[0].Failed = true;
+        Decode(batch, images[0]);
+        // A failed image returns its memory and goes to the game.
+        Pump(batch, images);
+        Memory(batch, 60, 60);
+        Require(images[0].Step == Step.Stock && batch.Take(images[0].Path) == null, "failed image kept");
+        frame += 2;
+        Pump(batch, images, 1, 3);
+        Memory(batch, 68, 60);
     }
 
-    private static (TexturePrefetch, Image[]) Create(long budget, long limit, params int[] sizes)
+    private static (TexturePrefetch, Image[]) Batch(long budget, long limit, params int[] sizes)
     {
         var batch = new TexturePrefetch();
-        batch.Allocator = image => Start(batch, image);
         Set(batch, "direct", true);
         Set(batch, "maxSide", 16384);
         Set(batch, "budget", budget);
@@ -94,26 +126,51 @@ internal static class TextureBounds
         return (batch, images);
     }
 
+    // What a worker does with an image.
+    private static void Decode(TexturePrefetch batch, params Image[] images)
+    {
+        var work = Get<Queue<Image>>(batch, "work");
+        lock (work)
+        {
+            var left = work.Except(images).ToArray();
+            Require(left.Length == work.Count - images.Length, "image not handed to the workers");
+            work.Clear();
+            foreach (var image in left) work.Enqueue(image);
+            foreach (var image in images) image.Step = Step.Decoded;
+            Get<List<Image>>(batch, "finished").AddRange(images);
+            Monitor.PulseAll(work);
+        }
+    }
+
     private static void Pump(TexturePrefetch batch, Image[] images, params int[] expected)
     {
         started.Clear();
-        typeof(TexturePrefetch).GetMethod("Pump", Fields).Invoke(batch, new object[] { false });
+        Call(batch, "Pump", false);
         Verify(batch, images, expected);
-        Require(Get<long>(batch, "reserved") <= Get<long>(batch, "budget") &&
-            Get<long>(batch, "reserved") + Get<long>(batch, "held") <= Get<long>(batch, "limit"), "bounds exceeded");
     }
 
     private static void Take(TexturePrefetch batch, Image[] images, int index, params int[] expected)
     {
         started.Clear();
-        Image taken = null;
-        // A lost image would leave the caller waiting forever.
-        var thread = new Thread(() => taken = batch.Take(images[index].Path)) { IsBackground = true };
+        Image taken = null, asked = images[index];
+        var work = Get<Queue<Image>>(batch, "work");
+        var thread = new Thread(() => taken = batch.Take(asked.Path)) { IsBackground = true };
         thread.Start();
-        Require(thread.Join(5000), $"request {index} never finished");
-        Require(ReferenceEquals(taken, images[index]), $"request {index} was refused");
+        // A lost image would leave the caller waiting forever.
+        var clock = Stopwatch.StartNew();
+        while (!thread.Join(1))
+        {
+            Require(clock.ElapsedMilliseconds < 5000, $"request {index} never finished");
+            lock (work)
+                if (work.Contains(asked)) Decode(batch, asked);
+        }
+        Require(ReferenceEquals(taken, asked), $"request {index} was refused");
         Verify(batch, images, expected);
     }
+
+    private static void Memory(TexturePrefetch batch, long reserved, long held) =>
+        Require(Get<long>(batch, "reserved") == reserved && Get<long>(batch, "held") == held,
+            $"reserved {Get<long>(batch, "reserved")} not {reserved}, or held {Get<long>(batch, "held")} not {held}");
 
     private static void Verify(TexturePrefetch batch, Image[] images, int[] expected)
     {

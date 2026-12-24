@@ -51,8 +51,6 @@ internal sealed class TexturePrefetch
     private int queued, most = 2048;
     // Tests decode without a player, into plain memory.
     private bool direct, stopped;
-    // Tests of the queue and its bounds replace the texture and the worker.
-    internal Action<Image> Allocator;
     private int workers, probing, active;
 
     private sealed class Sample
@@ -383,24 +381,25 @@ internal sealed class TexturePrefetch
         sample.Known = true;
     }
 
-    private unsafe void Allocate(Image image)
+    // Zero if the texture has another size than the image.
+    private static unsafe IntPtr Create(Image image)
     {
-        if (Allocator != null)
-        {
-            Allocator(image);
-            return;
-        }
         // Uninitialized and not uploaded: the workers touch the memory first.
         image.Texture = new Texture2D(image.Width, image.Height, image.Format, 1, false, true);
         var raw = image.Texture.GetRawTextureData<byte>();
-        if (raw.Length != image.Size)
+        return raw.Length == image.Size ? (IntPtr)NativeArrayUnsafeUtility.GetUnsafePtr(raw) : IntPtr.Zero;
+    }
+
+    private void Allocate(Image image)
+    {
+        image.Pixels = Create(image);
+        if (image.Pixels == IntPtr.Zero)
         {
             image.Release();
             if (image.Cached == null) verified[image.Profile].Known = true;
             lock (work) Fail(image);
             return;
         }
-        image.Pixels = (IntPtr)NativeArrayUnsafeUtility.GetUnsafePtr(raw);
         reserved += image.Size;
         lock (work)
         {
