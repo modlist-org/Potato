@@ -494,9 +494,18 @@ public static partial class PlayerCheck
 
     // A joined pair must match the separate filters, both when the last output is a third image and when Unity passes
     // the first source again. Every draw shares one frame, so this also covers a new plan after each of the two.
+    // The self-test may reject programs on this GPU. Without the shared one there is nothing to check. Without Sharpen's,
+    // its pair must stay separate and still match.
     static IEnumerator FusedPairs45()
     {
-        Check(FilterFusion.Ready, "filter fusion");
+        if (!FilterFusion.Ready)
+        {
+            Log("fused filter pairs SKIPPED: no usable program on " + SystemInfo.graphicsDeviceType);
+            yield break;
+        }
+        // Program 2 joins Sharpen with the next filters.
+        bool sharpens = ((Material[])AccessTools.Field(typeof(FilterFusion), "programs").GetValue(null))[2];
+        int joined = 0, separate = 0;
         var ready = AccessTools.PropertySetter(typeof(FilterFusion), "Ready");
         var deferred = AccessTools.Field(typeof(FilterFusion), "deferred");
         var camera = scrCamera.instance.camobj;
@@ -526,7 +535,7 @@ public static partial class PlayerCheck
             camera.rect = new Rect(0, 0, 1, 1);
             camera.targetTexture = a;
 
-            (byte[] First, byte[] Last, float[] Times) Draw(MonoBehaviour[] pair, bool fused, bool alias)
+            (byte[] First, byte[] Last, float[] Times) Draw(MonoBehaviour[] pair, bool fused, bool joins, bool alias)
             {
                 ready.Invoke(null, new object[] { fused });
                 Graphics.Blit(noise, a);
@@ -541,7 +550,7 @@ public static partial class PlayerCheck
                     FilterGpuPassModule.Render(effect.GetType()).Invoke(effect, new object[] { source, output });
                 }
                 Pass(pair[0], a, b);
-                Check(!fused || ReferenceEquals(deferred.GetValue(null), a), $"{pair[0].GetType().Name} not deferred");
+                Check(!fused || ReferenceEquals(deferred.GetValue(null), joins ? a : null), $"{pair[0].GetType().Name} deferral, joins={joins}");
                 Pass(pair[1], b, last);
                 return (Pixels45(b), Pixels45(last), pair.Select(e => Field<float>(e, "TimeX")).ToArray());
             }
@@ -550,15 +559,18 @@ public static partial class PlayerCheck
             {
                 var pair = new[] { effects[first], effects[second] };
                 foreach (var effect in effects) effect.enabled = pair.Contains(effect);
-                var want = Draw(pair, false, false);
+                bool joins = first != 1 || sharpens;
+                if (joins) joined++;
+                else separate++;
+                var want = Draw(pair, false, false, false);
                 foreach (bool alias in new[] { true, false, true })
                 {
-                    var got = Draw(pair, true, alias);
+                    var got = Draw(pair, true, joins, alias);
                     string name = $"{pair[0].GetType().Name} + {pair[1].GetType().Name} alias={alias}";
                     Check(got.Last.SequenceEqual(want.Last), name + " pixels");
                     Check(got.Times.SequenceEqual(want.Times), name + " time");
-                    // The first filter is drawn alone only when the pair cannot be joined.
-                    Check(alias ? got.First.SequenceEqual(want.First) : got.First.All(v => v == 255), name + " first pass");
+                    // The first filter has its own pass unless the pair is drawn as one.
+                    Check(alias || !joins ? got.First.SequenceEqual(want.First) : got.First.All(v => v == 255), name + " first pass");
                 }
             }
         }
@@ -573,7 +585,7 @@ public static partial class PlayerCheck
             foreach (var image in new[] { noise, a, b, c }) if (image) UnityEngine.Object.DestroyImmediate(image);
             FilterFusion.Forget();
         }
-        Log("fused filter pairs, separate and shared output PASS");
+        Log($"fused filter pairs, separate and shared output: {joined} joined, {separate} without a program PASS");
     }
 
     static void Masks45()
