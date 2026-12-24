@@ -51,6 +51,8 @@ internal sealed class TexturePrefetch
     private int queued, most = 2048;
     // Tests decode without a player, into plain memory.
     private bool direct, stopped;
+    // Tests of the queue and its bounds replace the texture and the worker.
+    internal Action<Image> Allocator;
     private int workers, probing, active;
 
     private sealed class Sample
@@ -383,6 +385,11 @@ internal sealed class TexturePrefetch
 
     private unsafe void Allocate(Image image)
     {
+        if (Allocator != null)
+        {
+            Allocator(image);
+            return;
+        }
         // Uninitialized and not uploaded: the workers touch the memory first.
         image.Texture = new Texture2D(image.Width, image.Height, image.Format, 1, false, true);
         var raw = image.Texture.GetRawTextureData<byte>();
