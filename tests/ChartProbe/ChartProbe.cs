@@ -10,7 +10,7 @@ using UnityEngine.SceneManagement;
 using UnityModManagerNet;
 using Clock = System.Diagnostics.Stopwatch;
 
-// Opens one copied chart in the editor, plays it with autoplay, records a song range and quits.
+// Opens one copied chart in the editor, plays it with autoplay, records a song range or screenshots and quits.
 // Does nothing unless the game was started with -chartProbe and -chartProbeLabel.
 public static class ChartProbe
 {
@@ -50,6 +50,8 @@ internal sealed class Request
     public readonly string Chart, Frames, Log, Label, Sha;
     public readonly double From, To, Settle;
     public readonly bool Uncapped;
+    // Song times for a visual request, or null for a timing request.
+    public readonly double[] Shots;
 
     public Request(string path, string label)
     {
@@ -64,10 +66,16 @@ internal sealed class Request
         if (!Chart.StartsWith(copy, StringComparison.Ordinal) || !File.Exists(Chart))
             throw new ArgumentException("chart is not a file in " + copy);
         double Number(string key) => double.Parse(values[key], NumberStyles.Float, CultureInfo.InvariantCulture);
-        From = Number("from");
-        To = Number("to");
+        if (values.TryGetValue("shots", out string shots))
+        {
+            Shots = shots.Split(' ').Select(t => double.Parse(t, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+            if (Shots.Length > 20 || Shots[0] < 0 || !(Shots[Shots.Length - 1] < 36000) || Shots.Skip(1).Zip(Shots, (b, a) => b - a).Any(gap => !(gap >= .5)))
+                throw new ArgumentException("use up to 20 increasing shot times at least 0.5 seconds apart");
+        }
+        From = Shots?[0] ?? Number("from");
+        To = Shots?[Shots.Length - 1] ?? Number("to");
         Settle = Number("settle");
-        if (!(From >= 0 && To > From && To < 36000 && Settle >= 1 && Settle <= 600)) throw new ArgumentException("bad range or settle time");
+        if (!(From >= 0 && (Shots != null || To > From) && To < 36000 && Settle >= 1 && Settle <= 600)) throw new ArgumentException("bad range or settle time");
         Uncapped = values["uncapped"] == "1";
         Sha = values["sha256"];
         Label = label;
@@ -92,8 +100,16 @@ internal sealed class ProbeRunner : MonoBehaviour
     readonly long started = Clock.GetTimestamp();
     StreamWriter log;
     Frame[] frames;
-    int count, errors;
+    int count, errors, collections;
     bool finished;
+    readonly List<Texture2D> images = new List<Texture2D>();
+    IEnumerator run;
+    Coroutine guard;
+    Action restore;
+    // Playback watch. The deadline is zero while the chart is not playing.
+    double furthest;
+    long advanced, deadline;
+    int still;
 
     static double Ms(long ticks) => ticks * 1000.0 / Clock.Frequency;
     static string F(FormattableString text) => FormattableString.Invariant(text);
@@ -119,7 +135,38 @@ internal sealed class ProbeRunner : MonoBehaviour
             return;
         }
         Application.logMessageReceived += Message;
-        StartCoroutine(Guard());
+        run = Run();
+        guard = StartCoroutine(Guard());
+    }
+
+    // The end-of-frame loop can stop with the song or with rendering, so the limits are checked here.
+    void Update()
+    {
+        if (deadline == 0) return;
+        long now = Clock.GetTimestamp();
+        var conductor = ADOBase.conductor;
+        double song = conductor ? conductor.songposition_minusi : furthest;
+        if (song > furthest)
+        {
+            furthest = song;
+            advanced = now;
+            still = 0;
+        }
+        // Several frames must agree, because one long frame can end before the conductor updates.
+        else still++;
+        string failure = still >= 10 && Ms(now - advanced) > 10000 ? F($"song stalled at {furthest:F3}") :
+            now > deadline ? F($"playback took too long, song={song:F3}") : null;
+        if (failure == null) return;
+        StopCoroutine(guard);
+        StartCoroutine(Finish(failure));
+    }
+
+    void Watch(scrConductor conductor)
+    {
+        furthest = conductor.songposition_minusi;
+        advanced = Clock.GetTimestamp();
+        double seconds = 60 + 2 * Math.Max(0, request.To - furthest) / Math.Max(.01, conductor.song.pitch);
+        deadline = advanced + (long)(seconds * Clock.Frequency);
     }
 
     void Message(string text, string stack, LogType type)
@@ -131,7 +178,6 @@ internal sealed class ProbeRunner : MonoBehaviour
     // Steps the run by hand so that any exception still ends in a result line and a normal quit.
     IEnumerator Guard()
     {
-        var run = Run();
         string failure = null;
         while (true)
         {
@@ -148,6 +194,12 @@ internal sealed class ProbeRunner : MonoBehaviour
             }
             yield return step;
         }
+        yield return Finish(failure);
+    }
+
+    IEnumerator Finish(string failure)
+    {
+        deadline = 0;
         try { WriteFrames(); }
         catch (Exception e) { failure ??= "frame file: " + e.Message; }
         Log(F($"frames count={count} game-errors={errors}"));
@@ -159,6 +211,7 @@ internal sealed class ProbeRunner : MonoBehaviour
             catch (Exception e) { failure ??= "return to editor: " + e.Message; }
             yield return new WaitForSecondsRealtime(1);
         }
+        restore?.Invoke();
         Log(failure == null ? "RESULT PASS" : "RESULT FAIL " + failure);
         Application.logMessageReceived -= Message;
         log.Dispose();
@@ -171,6 +224,7 @@ internal sealed class ProbeRunner : MonoBehaviour
     void OnApplicationQuit()
     {
         if (finished || log == null) return;
+        restore?.Invoke();
         Application.logMessageReceived -= Message;
         Log("RESULT FAIL game closed before the capture finished");
         log.Dispose();
@@ -179,7 +233,7 @@ internal sealed class ProbeRunner : MonoBehaviour
 
     IEnumerator Run()
     {
-        Log(F($"request label={request.Label} from={request.From} to={request.To} settle={request.Settle} uncapped={request.Uncapped} sha256={request.Sha}"));
+        Log(F($"request mode={(request.Shots == null ? "timing" : "visual")} label={request.Label} from={request.From} to={request.To} settle={request.Settle} uncapped={request.Uncapped} sha256={request.Sha}"));
         Log("waiting for the main menu");
         var wait = Clock.StartNew();
         while (SceneManager.GetActiveScene().name != "scnLevelSelect" || !ADOBase.controller || GCS.levelEventsInfo == null)
@@ -190,30 +244,33 @@ internal sealed class ProbeRunner : MonoBehaviour
         yield return new WaitForSecondsRealtime(2);
         Log("menu ready");
 
-        // Opening a chart changes the editor's recent file. Put the player's own values back afterwards.
+        // Opening a chart changes the editor's recent file. Put back the player's own values and settings on every exit.
         string[] keys = { "lastUsedFolder", "lastOpenedLevel" };
         var saved = keys.Select(k => PlayerPrefs.HasKey(k) ? PlayerPrefs.GetString(k) : null).ToArray();
-        void Restore()
+        var (auto, vsync, target) = (RDC.auto, QualitySettings.vSyncCount, Application.targetFrameRate);
+        restore = () =>
         {
             for (int i = 0; i < keys.Length; i++)
                 if (saved[i] == null) PlayerPrefs.DeleteKey(keys[i]);
                 else PlayerPrefs.SetString(keys[i], saved[i]);
-        }
-        try
+            PlayerPrefs.Save();
+            (RDC.auto, QualitySettings.vSyncCount, Application.targetFrameRate) = (auto, vsync, target);
+        };
+        ADOBase.controller.GoToLevelEditor();
+        wait.Restart();
+        while (!scnEditor.instance || !scnEditor.instance.initialized)
         {
-            ADOBase.controller.GoToLevelEditor();
-            wait.Restart();
-            while (!scnEditor.instance || !scnEditor.instance.initialized)
-            {
-                Check(wait.Elapsed.TotalSeconds < 120, "editor timeout");
-                yield return null;
-            }
-            yield return new WaitForSecondsRealtime(1);
-            Log("editor ready");
-            foreach (object step in Open()) yield return step;
+            Check(wait.Elapsed.TotalSeconds < 120, "editor timeout");
+            yield return null;
         }
-        finally { Restore(); }
-        foreach (object step in Capture()) yield return step;
+        yield return new WaitForSecondsRealtime(1);
+        Log("editor ready");
+        foreach (object step in Open()) yield return step;
+        foreach (object step in Play()) yield return step;
+        foreach (object step in request.Shots == null ? Capture() : Visual()) yield return step;
+        deadline = 0;
+        Setup("after");
+        if (request.Shots == null) Report();
     }
 
     IEnumerable Open()
@@ -249,13 +306,13 @@ internal sealed class ProbeRunner : MonoBehaviour
         Log("ready");
     }
 
-    IEnumerable Capture()
+    IEnumerable Play()
     {
         var editor = scnEditor.instance;
         var c = ADOBase.controller;
         var conductor = ADOBase.conductor;
-        // Reserve the buffer before playback. Nothing is written to disk until the range ends.
-        frames = new Frame[(int)Math.Min(4000000, (request.To - request.From + 2) * 2000)];
+        // Reserve the buffer before playback. Nothing is written to disk until playback ends.
+        frames = new Frame[request.Shots?.Length ?? (int)Math.Min(4000000, (request.To - request.From + 2) * 2000)];
         for (int i = 0; i < frames.Length; i += 64) frames[i].Unity = -1;
         if (request.Uncapped)
         {
@@ -273,28 +330,60 @@ internal sealed class ProbeRunner : MonoBehaviour
             yield return null;
         }
         Log(F($"playing ms={Ms(Clock.GetTimestamp() - call):F3} song={conductor.songposition_minusi:F6}"));
+        Watch(conductor);
         Setup("before");
-
         yield return End;
+    }
+
+    IEnumerable Capture()
+    {
+        var c = ADOBase.controller;
+        var conductor = ADOBase.conductor;
         while (conductor.songposition_minusi < request.From)
         {
             Playing(c);
             yield return End;
         }
-        int gc = GC.CollectionCount(0);
+        collections = GC.CollectionCount(0);
         while (true)
         {
             Playing(c);
             Check(count < frames.Length, "frame buffer full; use a shorter range");
-            double song = conductor.songposition_minusi;
-            frames[count++] = new Frame { Ticks = Clock.GetTimestamp(), Song = song, Unity = Time.frameCount,
-                Tile = c.currentSeqID, Focused = Application.isFocused };
-            if (song >= request.To) break;
+            if (Record(c, conductor) >= request.To) break;
             yield return End;
         }
-        gc = GC.CollectionCount(0) - gc;
-        Setup("after");
-        Report(gc);
+        collections = GC.CollectionCount(0) - collections;
+    }
+
+    // Takes the first finished frame at or after each time. Images are encoded after playback to avoid long frames.
+    IEnumerable Visual()
+    {
+        var c = ADOBase.controller;
+        var conductor = ADOBase.conductor;
+        foreach (double target in request.Shots)
+        {
+            while (true)
+            {
+                Playing(c);
+                if (conductor.songposition_minusi >= target) break;
+                yield return End;
+            }
+            var image = ScreenCapture.CaptureScreenshotAsTexture();
+            Check(image, "screenshot failed");
+            images.Add(image);
+            double late = Record(c, conductor) - target;
+            Log(F($"shot {count} target={target:F3} late={late:F6} size={image.width}x{image.height}"));
+            if (late > .1) Log("warning: this shot is more than 0.1 s late");
+            yield return End;
+        }
+    }
+
+    double Record(scrController c, scrConductor conductor)
+    {
+        double song = conductor.songposition_minusi;
+        frames[count++] = new Frame { Ticks = Clock.GetTimestamp(), Song = song, Unity = Time.frameCount,
+            Tile = c.currentSeqID, Focused = Application.isFocused };
+        return song;
     }
 
     static void Playing(scrController c)
@@ -308,7 +397,7 @@ internal sealed class ProbeRunner : MonoBehaviour
     void Setup(string when)
     {
         var conductor = ADOBase.conductor;
-        Log(F($"setup {when} screen={Screen.width}x{Screen.height} mode={Screen.fullScreenMode} hz={Screen.currentResolution.refreshRateRatio.value:F2} vsync={QualitySettings.vSyncCount} target={Application.targetFrameRate} pitch={conductor.song.pitch} input-offset={scrConductor.calibration_i} old-auto={RDC.useOldAuto}"));
+        Log(F($"setup {when} screen={Screen.width}x{Screen.height} mode={Screen.fullScreenMode} hz={Screen.currentResolution.refreshRateRatio.value:F2} vsync={QualitySettings.vSyncCount} target={Application.targetFrameRate} pitch={conductor.song.pitch} input-offset={scrConductor.calibration_i} old-auto={RDC.useOldAuto} audio-playing={conductor.song.isPlaying} audio-time={conductor.song.time:F3}"));
         if (when != "before") return;
         Log($"system release={Releases.releaseNumber} unity={Application.unityVersion} os={SystemInfo.operatingSystem} cpu={SystemInfo.processorType} " +
             $"gpu={SystemInfo.graphicsDeviceName} api={SystemInfo.graphicsDeviceType}");
@@ -316,7 +405,7 @@ internal sealed class ProbeRunner : MonoBehaviour
             .OrderBy(s => s, StringComparer.Ordinal)));
     }
 
-    void Report(int gc)
+    void Report()
     {
         Check(count > 1, "range holds fewer than two frames");
         var times = new double[count - 1];
@@ -330,7 +419,7 @@ internal sealed class ProbeRunner : MonoBehaviour
         }
         double total = Ms(frames[count - 1].Ticks - frames[0].Ticks);
         Array.Sort(times);
-        Log(F($"sample song={frames[0].Song:F6}-{frames[count - 1].Song:F6} intervals={times.Length} ms={total:F3} fps={times.Length * 1000 / total:F2} median={times[times.Length / 2]:F3} p99={times[times.Length * 99 / 100]:F3} max={times[times.Length - 1]:F3} gc={gc} song-backwards={back} unfocused={unfocused}"));
+        Log(F($"sample song={frames[0].Song:F6}-{frames[count - 1].Song:F6} intervals={times.Length} ms={total:F3} fps={times.Length * 1000 / total:F2} median={times[times.Length / 2]:F3} p99={times[times.Length * 99 / 100]:F3} max={times[times.Length - 1]:F3} gc={collections} song-backwards={back} unfocused={unfocused}"));
         if (unfocused > 0) Log("warning: the game lost focus during the sample");
     }
 
@@ -338,11 +427,22 @@ internal sealed class ProbeRunner : MonoBehaviour
     {
         if (count == 0) return;
         using var file = new StreamWriter(new FileStream(request.Frames, FileMode.CreateNew, FileAccess.Write));
-        file.WriteLine("frame\tmono_ms\tsong_s\ttile\tfocused");
+        file.WriteLine("frame\tmono_ms\tsong_s\ttile\tfocused" + (request.Shots == null ? "" : "\ttarget_s\timage"));
         for (int i = 0; i < count; i++)
         {
             ref var f = ref frames[i];
-            file.WriteLine(F($"{f.Unity}\t{Ms(f.Ticks - started):F4}\t{f.Song:F6}\t{f.Tile}\t{(f.Focused ? 1 : 0)}"));
+            file.Write(F($"{f.Unity}\t{Ms(f.Ticks - started):F4}\t{f.Song:F6}\t{f.Tile}\t{(f.Focused ? 1 : 0)}"));
+            if (request.Shots != null)
+            {
+                string name = F($"{request.Label}-{i + 1:00}.png");
+                using (var png = new FileStream(Path.Combine(Path.GetDirectoryName(request.Frames), name), FileMode.CreateNew))
+                {
+                    var bytes = images[i].EncodeToPNG();
+                    png.Write(bytes, 0, bytes.Length);
+                }
+                file.Write(F($"\t{request.Shots[i]}\t{name}"));
+            }
+            file.WriteLine();
         }
     }
 }
