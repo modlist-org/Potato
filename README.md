@@ -92,7 +92,7 @@ dotnet build Potato.csproj -c Release
 ```
 
 > [!TIP]
-> The build reads game and mod manager assemblies from the default Linux Steam installation. For another location, append `-p:GameDir="/path/to/game"` to the command.
+> The build reads game and mod manager assemblies from the default Steam installation on Linux or macOS. For another location, append `-p:GameDir="/path/to/game"` to the command. On macOS, use the folder that contains `ADanceOfFireAndIce.app`, not the app itself.
 
 1. Close the game.
 2. Copy `bin/Release/netstandard2.1/Potato.dll` and `Info.json` into `Mods/Potato/` under the game directory.
