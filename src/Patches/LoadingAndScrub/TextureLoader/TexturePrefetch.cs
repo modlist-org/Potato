@@ -37,6 +37,8 @@ internal sealed class TexturePrefetch
     private readonly Queue<(int Frame, int Size)> uploading = new();
     private Texture2D uploaded;
     private int maxSide;
+    // Files named so far, and the most this system reads ahead.
+    private int queued, most = 2048;
     // Tests decode without a player, into plain memory.
     private bool direct, stopped;
     private int workers, probing, active;
@@ -61,8 +63,10 @@ internal sealed class TexturePrefetch
         };
         string directory = Path.GetDirectoryName(chart);
         // Speculation is restricted to plain local names. A miss only costs a stock decode.
-        var names = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
-        void Scan(List<ActionRef> rows, byte[] field, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
+        // The first row that names a file gives its place: the game asks in chart order.
+        var names = new System.Collections.Concurrent.ConcurrentDictionary<string, long>(StringComparer.Ordinal);
+        void Add(string name, long place) => names.AddOrUpdate(name, place, (_, old) => Math.Min(old, place));
+        void Scan(long first, List<ActionRef> rows, byte[] field, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
         {
             for (int i = part * 1024, last = Math.Min(rows.Count, i + 1024); i < last; i++)
             {
@@ -76,7 +80,7 @@ internal sealed class TexturePrefetch
                 int end = Array.IndexOf(bytes, (byte)'"', ++p);
                 if (end <= p || end - p > 255) continue;
                 string name = System.Text.Encoding.UTF8.GetString(bytes, p, end - p);
-                if (Local(name)) names.TryAdd(name, true);
+                if (Local(name)) Add(name, first + i);
             }
         });
         if (draft.SettingsSource is { } settings && settings.AsSpan().IndexOf(BackgroundKey) is >= 0 and var key &&
@@ -84,15 +88,17 @@ internal sealed class TexturePrefetch
             Array.IndexOf(settings, (byte)'"', open + 1) is var close && close > open && close - open <= 256)
         {
             string background = System.Text.Encoding.UTF8.GetString(settings, open + 1, close - open - 1);
-            if (Local(background)) names.TryAdd(background, true);
+            if (Local(background)) Add(background, -1);
         }
-        Scan(draft.Decorations, ImageKey);
-        Scan(draft.Actions, ImageKey, LevelEventType.MoveDecorations);
-        Scan(draft.Actions, BackgroundKey, LevelEventType.CustomBackground);
-        foreach (string name in names.Keys)
+        Scan(0, draft.Decorations, ImageKey);
+        Scan(1L << 32, draft.Actions, ImageKey, LevelEventType.MoveDecorations);
+        Scan(2L << 32, draft.Actions, BackgroundKey, LevelEventType.CustomBackground);
+        var ordered = names.ToArray();
+        Array.Sort(ordered, (a, b) => a.Value.CompareTo(b.Value));
+        foreach (var pair in ordered)
         {
-            batch.Enqueue(Path.Combine(directory, name));
-            if (batch.images.Count == 2048) break;
+            if (batch.queued >= batch.most) break;
+            batch.Enqueue(Path.Combine(directory, pair.Key));
         }
         batch.Run();
         // A gameplay load now keeps the main thread busy. Give the workers something to fill first.
@@ -124,7 +130,7 @@ internal sealed class TexturePrefetch
         var batch = current;
         if (batch == null) return;
         string directory = Path.GetDirectoryName(chart);
-        for (int i = 0; i < floors.SourceCount && batch.images.Count < 2048; i++)
+        for (int i = 0; i < floors.SourceCount && batch.queued < batch.most; i++)
         {
             var e = floors.Materialize(i);
             if (e.eventType != LevelEventType.MoveDecorations ||
@@ -142,7 +148,7 @@ internal sealed class TexturePrefetch
     internal void Enqueue(string path)
     {
         if (images.ContainsKey(path)) return;
-        var image = new Image { Path = path, Owner = this };
+        var image = new Image { Path = path, Owner = this, Order = queued++ };
         images.Add(path, image);
         lock (work)
         {
@@ -499,7 +505,7 @@ internal sealed class TexturePrefetch
         internal Step Step;
         internal bool Failed, Dropped;
         internal long Length, Time;
-        internal int Width, Height, Profile, Next, Finished;
+        internal int Width, Height, Profile, Next, Finished, Order;
         internal TextureFormat Format = TextureFormat.RGBA32;
         internal IntPtr Pixels;
         private byte[] Bytes;
