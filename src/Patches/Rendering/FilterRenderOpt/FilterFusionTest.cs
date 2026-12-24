@@ -1,0 +1,162 @@
+using UnityEngine;
+
+namespace Potato;
+
+// Renders the same image through the game's own filter shaders and through the fused programs.
+// Drivers round and join multiplications differently, so nothing short of equal output is accepted.
+internal static class FilterFusionTest
+{
+    private const int Width = 512, Height = 256;
+    internal static int Compared, Differing;
+
+    // Kinds and values as FilterFusion numbers them.
+    private static readonly (int kind, float value)[][] chains =
+    {
+        new[] { (1, .8f) }, new[] { (2, .37f) }, new[] { (3, 1.43f) }, new[] { (4, 4.7f) }, new[] { (5, 0f) },
+        new[] { (2, -.61f), (1, 1f) }, new[] { (1, -.9f), (2, .8f) }, new[] { (4, -31.3f), (2, .55f) },
+        new[] { (3, .83f), (4, 11.9f), (6, 0f), (3, 2.9f) }, new[] { (5, 0f), (1, .13f), (3, .71f), (2, 1f) }
+    };
+    private static readonly Vector4[][] heads =
+    {
+        null,
+        new[] { new Vector4(3.21f, 0), new Vector4(87.6f, 0) },
+        new[] { new Vector4(5, 4, 1), new Vector4(9, .73f, 1), new Vector4(5, 4), new Vector4(9, 1.37f) },
+        new[] { new Vector4(4, 0), new Vector4(.71f, 1.3f), new Vector4(2, 0, 1), new Vector4(.37f, .2f, 1) }
+    };
+
+    // One bit for each program whose output was exact.
+    internal static int Run(Material[] programs, Shader[] originals)
+    {
+        Compared = Differing = 0;
+        var active = RenderTexture.active;
+        var materials = new Material[originals.Length];
+        var random = new System.Random(50);
+        var pixels = new Color32[Width * Height];
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            int noise = random.Next(), ramp = i % Width >> 1;
+            // The left of the image changes slowly, as most frames do. The rest covers unrelated colours.
+            pixels[i] = i % Width < 192 ? new Color32((byte)ramp, (byte)(ramp + (noise & 3)), (byte)(i / Width), (byte)noise)
+                : new Color32((byte)noise, (byte)(noise >> 8), (byte)(noise >> 16), (byte)(noise >> 23));
+        }
+        var source = new Texture2D(Width, Height, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+        var read = new Texture2D(Width, Height, TextureFormat.RGBA32, false);
+        var rt = new[] { Rent(), Rent() };
+        // Any image that is not a multiple of 1 / 255 will do for the glow.
+        var glow = RenderTexture.GetTemporary(Width / 4, Height / 4, 0, RenderTextureFormat.ARGBHalf);
+        glow.filterMode = FilterMode.Bilinear;
+        glow.wrapMode = TextureWrapMode.Clamp;
+        int exact = 0;
+        try
+        {
+            source.SetPixels32(pixels);
+            source.Apply(false);
+            Graphics.Blit(source, glow, new Vector2(.9f, .9f), Vector2.zero);
+            for (int i = 0; i < originals.Length; i++)
+                if (originals[i] is not null)
+                {
+                    if (!originals[i]) return 0;
+                    materials[i] = new Material(originals[i]);
+                }
+            for (int program = 0; program < programs.Length; program++)
+            {
+                if (program == 3 && !materials[13]) continue;
+                int before = Differing;
+                int variants = program == 0 ? chains.Length : heads[program].Length;
+                for (int v = 0; v < variants; v++)
+                    if (program == 0) Compare(program, v, chains[v], programs, materials, source, rt, read, glow);
+                    else
+                    {
+                        Compare(program, v, new (int, float)[0], programs, materials, source, rt, read, glow);
+                        Compare(program, v, chains[5 + v % 4], programs, materials, source, rt, read, glow);
+                    }
+                if (Differing == before) exact |= 1 << program;
+            }
+        }
+        finally
+        {
+            RenderTexture.active = active;
+            foreach (var image in rt) RenderTexture.ReleaseTemporary(image);
+            RenderTexture.ReleaseTemporary(glow);
+            foreach (var material in materials) if (material) Object.DestroyImmediate(material);
+            Object.DestroyImmediate(source);
+            Object.DestroyImmediate(read);
+        }
+        return exact;
+    }
+
+    private static RenderTexture Rent()
+    {
+        var image = RenderTexture.GetTemporary(Width, Height, 0, RenderTextureFormat.ARGB32);
+        image.filterMode = FilterMode.Bilinear;
+        image.wrapMode = TextureWrapMode.Clamp;
+        return image;
+    }
+
+    private static void Compare(int program, int variant, (int kind, float value)[] chain, Material[] programs,
+        Material[] materials, Texture2D source, RenderTexture[] rt, Texture2D read, Texture glow)
+    {
+        const float time = 37.77f;
+        Texture current = source;
+        int next = 0, count = 0;
+        var head = new Vector4[2];
+        var steps = new Vector4[8];
+        void Pass(Material material, int pass = -1)
+        {
+            Graphics.Blit(current, rt[next], material, pass);
+            current = rt[next];
+            next ^= 1;
+        }
+        var size = new Vector4(Width, Height);
+        if (program != 0)
+        {
+            var m = materials[10 + program];
+            var a = heads[program][variant];
+            head[0] = a;
+            head[1] = size;
+            if (program == 3)
+            {
+                head[1] = new Vector4(1, .83f, .6f, 1);
+                foreach (var (name, texture) in new[] { ("_MediumBloom", glow), ("_LargeBloom", a.y == 0 ? null : glow) })
+                {
+                    m.SetTexture(name, texture);
+                    programs[program].SetTexture(name, texture);
+                }
+                m.SetVector("_Param0", a);
+                m.SetVector("_Param1", head[1]);
+            }
+            m.SetFloat("_TimeX", a.x);
+            m.SetVector("_ScreenResolution", size);
+            m.SetFloat("_Value", a.y);
+            m.SetFloat("_Value2", a.z);
+            Pass(m, program == 3 ? a.z == 0 ? 3 : 4 : -1);
+        }
+        foreach (var (kind, value) in chain)
+        {
+            var m = materials[kind];
+            m.SetFloat("_TimeX", time);
+            m.SetFloat(kind == 3 ? "_Contrast" : kind == 4 ? "_Value" : kind >= 5 ? "_Distortion" : "_Intensity", value);
+            m.SetVector("_ScreenResolution", size);
+            m.SetVector("_BlurDirection", new Vector4(1, 0));
+            Pass(m);
+            if (kind == 6) continue;
+            steps[count++] = new Vector4(kind, value, time);
+            if (kind != 5) continue;
+            steps[count++] = new Vector4(kind, value, time);
+            m.SetVector("_BlurDirection", new Vector4(0, 1));
+            Pass(m);
+        }
+        var want = Read((RenderTexture)current, read);
+        FilterFusion.Draw(programs[program], source, rt[next], count, head, steps);
+        var got = Read(rt[next], read);
+        Compared += want.Length;
+        for (int i = 0; i < want.Length; i++) if (want[i] != got[i]) Differing++;
+    }
+
+    private static byte[] Read(RenderTexture image, Texture2D read)
+    {
+        RenderTexture.active = image;
+        read.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
+        return read.GetRawTextureData();
+    }
+}

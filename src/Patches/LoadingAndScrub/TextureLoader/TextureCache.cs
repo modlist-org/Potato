@@ -1,0 +1,202 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using UnityEngine;
+
+namespace Potato;
+
+// Decoded chart images, kept between sessions. An entry is used only for the same path, file size and write time, and
+// every block has a checksum. Any problem here only costs a normal decode.
+internal static unsafe class TextureCache
+{
+    private const long Cap = 1L << 30;
+    // Whole pixels for both 3 and 4 byte formats, and small enough to share one large image between workers.
+    internal const int Block = 3 << 20;
+    private const ulong Magic = 0x3130584554544f50;
+    private static readonly object gate = new();
+    private static readonly HashSet<string> used = new(StringComparer.Ordinal);
+    private static string directory, version;
+    private static bool opened;
+    internal static bool Enabled => directory != null;
+
+    internal sealed class Entry
+    {
+        internal string File;
+        internal int Width, Height;
+        internal TextureFormat Format;
+        internal long[] Offsets;
+        internal int[] Sizes;
+        internal ulong[] Sums;
+    }
+
+    // Main thread, at the start of a load.
+    internal static void Open()
+    {
+        lock (gate) used.Clear();
+        if (opened) return;
+        opened = true;
+        try
+        {
+            version = Application.unityVersion;
+            string path = Path.Combine(Application.persistentDataPath, "PotatoTexCache");
+            Directory.CreateDirectory(path);
+            foreach (string left in Directory.GetFiles(path, "*.tmp"))
+                if (File.GetLastWriteTimeUtc(left) < DateTime.UtcNow.AddHours(-1)) File.Delete(left);
+            string probe = Path.Combine(path, Guid.NewGuid().ToString("N") + ".tmp");
+            File.WriteAllBytes(probe, new byte[1]);
+            File.Delete(probe);
+            directory = path;
+        }
+        catch (Exception ex) { Main.Warn($"Decoded images will not be kept on disk: {ex.Message}"); }
+    }
+
+    private static string Name(string path, long length, long time)
+    {
+        ulong hash = 14695981039346656037;
+        foreach (char c in $"{path}\n{length}\n{time}\n{version}") hash = (hash ^ c) * 1099511628211;
+        return Path.Combine(directory, hash.ToString("x16") + ".tex");
+    }
+
+    internal static Entry Find(string path, long length, long time)
+    {
+        if (directory == null) return null;
+        try
+        {
+            string name = Name(path, length, time);
+            if (!File.Exists(name)) return null;
+            Entry entry;
+            using (var file = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192))
+            using (var input = new BinaryReader(file, Encoding.UTF8))
+            {
+                if (input.ReadUInt64() != Magic || input.ReadString() != path || input.ReadInt64() != length ||
+                    input.ReadInt64() != time || input.ReadString() != version) return null;
+                entry = new Entry { File = name, Width = input.ReadInt32(), Height = input.ReadInt32(),
+                    Format = (TextureFormat)input.ReadInt32() };
+                if (entry.Width is <= 0 or > 16384 || entry.Height is <= 0 or > 16384 ||
+                    entry.Format is not (TextureFormat.RGBA32 or TextureFormat.RGB24)) return null;
+                int count = input.ReadInt32();
+                long size = (long)entry.Width * entry.Height * (entry.Format == TextureFormat.RGB24 ? 3 : 4);
+                if (count != (size + Block - 1) / Block) return null;
+                entry.Offsets = new long[count];
+                entry.Sizes = new int[count];
+                entry.Sums = new ulong[count];
+                ulong header = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    entry.Sizes[i] = input.ReadInt32();
+                    entry.Sums[i] = input.ReadUInt64();
+                    if (entry.Sizes[i] <= 0 || entry.Sizes[i] > PixelCodec.Bound(Block)) return null;
+                    header = (header ^ entry.Sums[i] ^ (ulong)entry.Sizes[i]) * 1099511628211;
+                }
+                if (input.ReadUInt64() != header) return null;
+                long at = file.Position;
+                for (int i = 0; i < count; at += entry.Sizes[i++]) entry.Offsets[i] = at;
+                if (at != file.Length) return null;
+            }
+            lock (gate) used.Add(name);
+            // The write time orders entries for removal.
+            try { File.SetLastWriteTimeUtc(name, DateTime.UtcNow); }
+            catch (Exception) { }
+            return entry;
+        }
+        catch (Exception) { return null; }
+    }
+
+    internal static bool Read(Entry entry, int block, ref byte[] buffer, IntPtr pixels, int size)
+    {
+        int packed = entry.Sizes[block];
+        if (buffer == null || buffer.Length < packed) buffer = new byte[Math.Max(packed, PixelCodec.Bound(Block))];
+        using (var file = new FileStream(entry.File, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1))
+        {
+            file.Position = entry.Offsets[block];
+            for (int at = 0; at < packed;)
+            {
+                int n = file.Read(buffer, at, packed - at);
+                if (n == 0) return false;
+                at += n;
+            }
+        }
+        long start = (long)block * Block;
+        fixed (byte* source = buffer)
+            return PixelCodec.Checksum(source, packed) == entry.Sums[block] &&
+                PixelCodec.Unpack(source, packed, (byte*)pixels + start, (int)Math.Min(Block, size - start));
+    }
+
+    internal static void Write(string path, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
+    {
+        if (directory == null) return;
+        string name = Name(path, length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            if (File.Exists(name)) File.Delete(name);
+            int count = (int)(((long)size + Block - 1) / Block);
+            var sizes = new int[count];
+            var sums = new ulong[count];
+            var buffer = new byte[PixelCodec.Bound(Block)];
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
+            using (var output = new BinaryWriter(file, Encoding.UTF8))
+            {
+                output.Write(Magic);
+                output.Write(path);
+                output.Write(length);
+                output.Write(time);
+                output.Write(version);
+                output.Write(width);
+                output.Write(height);
+                output.Write((int)format);
+                output.Write(count);
+                output.Flush();
+                long table = file.Position;
+                file.Position = table + count * 12L + 8;
+                for (int i = 0; i < count; i++)
+                {
+                    int start = i * Block;
+                    fixed (byte* target = buffer)
+                    {
+                        sizes[i] = PixelCodec.Pack((byte*)pixels + start, Math.Min(Block, size - start), format == TextureFormat.RGB24 ? 3 : 4, target);
+                        sums[i] = PixelCodec.Checksum(target, sizes[i]);
+                    }
+                    file.Write(buffer, 0, sizes[i]);
+                }
+                file.Position = table;
+                ulong header = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    output.Write(sizes[i]);
+                    output.Write(sums[i]);
+                    header = (header ^ sums[i] ^ (ulong)sizes[i]) * 1099511628211;
+                }
+                output.Write(header);
+            }
+            if (Trim(new FileInfo(temporary).Length)) File.Move(temporary, name);
+            else File.Delete(temporary);
+            lock (gate) used.Add(name);
+        }
+        catch (Exception ex)
+        {
+            directory = null;
+            Main.Warn($"Decoded images are no longer kept on disk: {ex.Message}");
+            try { File.Delete(temporary); }
+            catch (Exception) { }
+        }
+    }
+
+    // Removes the entries unused for longest. Images of the current chart stay, or a chart above the cap would replace
+    // its own entries on every load.
+    private static bool Trim(long added)
+    {
+        var files = new DirectoryInfo(directory).GetFiles("*.tex");
+        long total = added;
+        foreach (var file in files) total += file.Length;
+        if (total <= Cap) return true;
+        Array.Sort(files, (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+        foreach (var file in files)
+        {
+            lock (gate) if (used.Contains(file.FullName)) continue;
+            file.Delete();
+            if ((total -= file.Length) <= Cap) return true;
+        }
+        return false;
+    }
+}

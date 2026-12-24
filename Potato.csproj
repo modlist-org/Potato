@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <Version>0.1.0.0</Version>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <NoStdLib>true</NoStdLib>
+    <DebugType>none</DebugType>
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
+    <Managed>$(GameDir)/ADanceOfFireAndIce_Data/Managed</Managed>
+    <UMM>$(Managed)/UnityModManager</UMM>
+    <UMM Condition="Exists('$(GameDir)/UnityModManager/UnityModManager.dll')">$(GameDir)/UnityModManager</UMM>
+    <FrameworkPathOverride>$(Managed)</FrameworkPathOverride>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="UnifiedVerifier" />
+    <InternalsVisibleTo Include="PotatoBenchmarks" />
+    <Compile Include="src/**/*.cs" />
+    <Reference Include="$(Managed)/mscorlib.dll;$(Managed)/System.dll;$(Managed)/System.Core.dll;$(Managed)/System.Xml.dll;$(Managed)/netstandard.dll" Private="false" />
+    <Reference Include="$(Managed)/UnityEngine*.dll;$(Managed)/Unity.TextMeshPro.dll;$(Managed)/Unity.Addressables.dll;$(Managed)/Unity.ResourceManager.dll" Private="false" />
+    <Reference Include="$(Managed)/Assembly-CSharp.dll;$(Managed)/Assembly-CSharp-firstpass.dll;$(Managed)/RDTools.dll;$(Managed)/DOTween.dll;$(Managed)/SkyHook.Unity.dll;$(Managed)/Rewired_Core.dll" Private="false" />
+    <Reference Include="$(UMM)/UnityModManager.dll;$(UMM)/0Harmony.dll" Private="false" />
+  </ItemGroup>
+</Project>
