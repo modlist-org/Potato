@@ -50,6 +50,12 @@ static partial class Program
         Require(light.Top.Equals(Color.red), "first exposure");
         light.Sample(Color.red, 2, true, false, .5f, .5f);
         Require(light.Top.Equals(new Color(1, 1, 1, .2f)), "top glow");
+        light.Sample(Color.red, 3, true, false, 8.5f, 1);
+        Require(light.Top.Equals(Color.white), "top glow above full opacity");
+        light.Sample(Color.red, 4, true, false, -.5f, 1);
+        Require(light.Top.a == 0, "top glow below zero opacity");
+        Require(VirtualFloorRenderer.LightColor(8.5f, 1).Equals(Color.white) &&
+            VirtualFloorRenderer.LightColor(.7f, .9f).a == .7f * .9f * .8f, "light colour range");
         var emit = PatchProcessor.GetOriginalInstructions(AccessTools.Method(typeof(VirtualFloorRenderer), "Emit"));
         int bottom = emit.FindLastIndex(c => c.operand is System.Reflection.MethodInfo m && m.Name == "AddGlow");
         Require(bottom > 0 && emit.Take(bottom).Last(c => c.operand is System.Reflection.FieldInfo f &&
