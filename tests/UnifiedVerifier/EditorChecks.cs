@@ -31,6 +31,7 @@ internal sealed partial class VirtualFixture
                 if (sync) return;
             }
             LoadPause44(dir);
+            CacheWrites(dir);
             EditDecorations46(Path.Combine(dir, "decorations.adofai"));
             string path = Path.Combine(dir, "small.adofai");
             var ids = Enumerable.Range(1, 600);

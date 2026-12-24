@@ -211,13 +211,16 @@ internal static unsafe class TextureCache
         var files = new DirectoryInfo(directory).GetFiles("*.tex");
         long total = 0, kept = 0;
         var old = new List<FileInfo>();
-        lock (gate)
-            foreach (var file in files)
-            {
-                total += file.Length;
-                if (used.TryGetValue(file.FullName, out int last) && last >= load) kept += file.Length;
-                else old.Add(file);
-            }
+        foreach (var file in files)
+        {
+            // Reads the file system, so not under the lock a new load takes.
+            long size = file.Length;
+            total += size;
+            bool keep;
+            lock (gate) keep = used.TryGetValue(file.FullName, out int last) && last >= load;
+            if (keep) kept += size;
+            else old.Add(file);
+        }
         bool fits = kept + added <= Cap;
         if (fits) total += added;
         if (total <= Cap) return fits;
