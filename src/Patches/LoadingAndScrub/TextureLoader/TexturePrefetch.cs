@@ -747,8 +747,14 @@ internal sealed class TexturePrefetch
             return table;
         }
 
-        private bool Checksum(int chunk, int length)
+        private unsafe bool Checksum(int chunk, int length)
         {
+            if (Zlib.Available)
+                try
+                {
+                    fixed (byte* data = Bytes) return Zlib.Crc(data + chunk + 4, length + 4) == (uint)Big(Bytes, chunk + 8 + length);
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { Zlib.Available = false; }
             uint c = uint.MaxValue;
             for (int i = chunk + 4, end = chunk + 8 + length; i < end; i++) c = crcs[(byte)(c ^ Bytes[i])] ^ (c >> 8);
             return ~c == (uint)Big(Bytes, chunk + 8 + length);
