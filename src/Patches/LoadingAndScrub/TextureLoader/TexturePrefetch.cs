@@ -80,8 +80,19 @@ internal sealed class TexturePrefetch
             most = large ? 8192 : Ordinary
         };
         string directory = Path.GetDirectoryName(chart);
+        foreach (string name in Names(draft)) batch.Enqueue(Path.Combine(directory, name));
+        batch.Run();
+        // A gameplay load now keeps the main thread busy. Give the workers something to fill first.
+        lock (batch.work)
+            for (int i = 0; i < 20 && batch.probing > 0; i++) Monitor.Wait(batch.work, 10);
+        batch.Pump();
+    }
+
+    // In the order a load asks for them: background events, the level's own background, decorations, then swap images.
+    private static string[] Names(ChartDraft draft)
+    {
         // Speculation is restricted to plain local names. A miss only costs a stock decode.
-        // The first row that names a file gives its place: the game asks in chart order.
+        // The first row that names a file gives its place.
         var names = new System.Collections.Concurrent.ConcurrentDictionary<string, long>(StringComparer.Ordinal);
         void Add(string name, long place) => names.AddOrUpdate(name, place, (_, old) => Math.Min(old, place));
         void Scan(long first, List<ActionRef> rows, byte[] field, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
@@ -108,20 +119,12 @@ internal sealed class TexturePrefetch
             string background = System.Text.Encoding.UTF8.GetString(settings, open + 1, close - open - 1);
             if (Local(background)) Add(background, -1);
         }
+        Scan(-1L << 32, draft.Actions, BackgroundKey, LevelEventType.CustomBackground);
         Scan(0, draft.Decorations, ImageKey);
         Scan(1L << 32, draft.Actions, ImageKey, LevelEventType.MoveDecorations);
-        Scan(2L << 32, draft.Actions, BackgroundKey, LevelEventType.CustomBackground);
         var ordered = names.ToArray();
         Array.Sort(ordered, (a, b) => a.Value.CompareTo(b.Value));
-        foreach (var pair in ordered)
-        {
-            batch.Enqueue(Path.Combine(directory, pair.Key));
-        }
-        batch.Run();
-        // A gameplay load now keeps the main thread busy. Give the workers something to fill first.
-        lock (batch.work)
-            for (int i = 0; i < 20 && batch.probing > 0; i++) Monitor.Wait(batch.work, 10);
-        batch.Pump();
+        return Array.ConvertAll(ordered, pair => pair.Key);
     }
 
     private static readonly System.Reflection.MethodInfo loadTexture = AccessTools.DeclaredMethod(typeof(TextureManager), "LoadTexture",
@@ -481,8 +484,12 @@ internal sealed class TexturePrefetch
         lock (work)
         {
             if (stock.Count == 0 || reserved + held >= limit) return false;
-            image = stock[stock.Count - 1];
-            stock.RemoveAt(stock.Count - 1);
+            // The game asks for the first one soonest.
+            int next = 0;
+            for (int i = 1; i < stock.Count; i++)
+                if (stock[i].Order < stock[next].Order) next = i;
+            image = stock[next];
+            stock.RemoveAt(next);
         }
         if (image.Dropped) return true;
         preloading = true;

@@ -39,6 +39,12 @@ internal static class TextureBounds
 
     private static bool Upload() => false;
 
+    private static bool Stock(string __0)
+    {
+        started.Add(int.Parse(__0));
+        return false;
+    }
+
     internal static void Check()
     {
         mono_add_internal_call("UnityEngine.Time::get_frameCount", Now);
@@ -52,6 +58,8 @@ internal static class TextureBounds
             Bounded();
             Roomy();
             Ordinary();
+            Replace(typeof(TextureManager), "LoadTexture", nameof(Stock));
+            Order();
         }
         finally { harmony.UnpatchAll(harmony.Id); }
         Console.WriteLine("Texture read-ahead bounds PASS");
@@ -127,6 +135,30 @@ internal static class TextureBounds
             for (int i = 2049; i < 9000; i++) batch.Enqueue(i.ToString());
             Require(Get<int>(batch, "queued") == most, "image count");
         }
+    }
+
+    private static void Order()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "{\"settings\":{\"version\":19,\"bpm\":120,\"bgImage\":\"level.png\"},\"angleData\":[0,0,0],\"actions\":[" +
+                "{\"floor\":1,\"eventType\":\"MoveDecorations\",\"decorationImage\":\"swap.png\"}," +
+                "{\"floor\":1,\"eventType\":\"MoveDecorations\",\"decorationImage\":\"b.png\"}," +
+                "{\"floor\":2,\"eventType\":\"CustomBackground\",\"bgImage\":\"second.png\"}," +
+                "{\"floor\":3,\"eventType\":\"CustomBackground\",\"bgImage\":\"a.png\"}],\"decorations\":[" +
+                string.Join(",", new[] { "c", "b", "a", "c" }.Select(name => $"{{\"eventType\":\"AddDecoration\",\"decorationImage\":\"{name}.png\"}}")) + "]}");
+            using var draft = StreamingChartLoader.Scan(path, CancellationToken.None);
+            var names = (string[])Call(null, "Names", draft);
+            Require(names.SequenceEqual(new[] { "second.png", "a.png", "level.png", "c.png", "b.png", "swap.png" }), "order " + string.Join(" ", names));
+        }
+        finally { File.Delete(path); }
+        // Images left to the game's decoder go in the same order.
+        var (batch, images) = Batch(80, Unlimited, 40, 40, 40);
+        Get<List<Image>>(batch, "stock").AddRange(new[] { images[1], images[2], images[0] });
+        started.Clear();
+        while ((bool)Call(batch, "LoadStock")) { }
+        Require(started.SequenceEqual(new[] { 0, 1, 2 }), "stock order");
     }
 
     private static (TexturePrefetch, Image[]) Batch(long budget, long limit, params int[] sizes)
