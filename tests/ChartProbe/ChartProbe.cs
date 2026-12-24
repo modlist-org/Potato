@@ -414,7 +414,9 @@ internal sealed class ProbeRunner : MonoBehaviour
     static void Playing(scrController c)
     {
         Check(!c.paused, "playback was paused");
-        Check(State(c) == States.PlayerControl, "playback left the chart early in state " + State(c));
+        // Runs every timed frame, so build the message only on failure.
+        var state = State(c);
+        if (state != States.PlayerControl) throw new Exception("playback left the chart early in state " + state);
         Check(RDC.auto, "autoplay was turned off");
     }
 
