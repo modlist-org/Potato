@@ -265,7 +265,8 @@ internal sealed partial class VirtualFixture
         AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(mesh, new IntPtr(1));
         var page = new FloorPage(0) { Indices = 60 };
         indices45 = page.Indices;
-        foreach (int count in new[] { 10, 3, 1, 5, 10, 12, 2 })
+        overlaps45 = 0;
+        foreach (int count in new[] { 10, 3, 1, 0, 5, 0, 10, 12, 2 })
         {
             page.RunCount = count;
             for (int i = 0; i < count; i++)
@@ -281,10 +282,9 @@ internal sealed partial class VirtualFixture
         }
         Console.WriteLine("4.6 page submeshes: fewer runs keep every index and empty the rest PASS");
 
-        // The same run count with moved boundaries, as when a recolour crosses a page.
-        overlaps45 = 0;
+        // The same run count with moved boundaries, as when a recolour crosses a page. Equal boundaries leave a run empty.
         page.RunCount = 3;
-        foreach (var (a, b) in new[] { (10, 20), (30, 50), (5, 10), (45, 55), (20, 40) })
+        foreach (var (a, b) in new[] { (10, 20), (30, 50), (5, 10), (45, 55), (20, 20), (0, 30), (20, 40) })
         {
             (page.Runs[0].Start, page.Runs[0].End) = (0, a);
             (page.Runs[1].Start, page.Runs[1].End) = (a, b);
