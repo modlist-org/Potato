@@ -32,7 +32,17 @@ internal sealed class TexturePrefetch
     private readonly List<Image> sized = new(), finished = new(), stock = new();
     // The player's own result for the smallest file of each kind, and whether ours matched it.
     private readonly Dictionary<int, Sample> verified = new();
-    private long budget, reserved;
+    // Reserved memory is being filled or uploaded. Held memory belongs to finished textures the game has not asked for.
+    // The budget bounds the first, the limit both together.
+    private long budget, reserved, limit = long.MaxValue, held;
+    // The image the game waits for. It is needed now, so neither bound applies.
+    private Image wanted;
+    // Work in chart order, because not everything fits the limit at once.
+    private bool ordered;
+    // New files have been probed since the last sort.
+    private bool added;
+    // The least memory that lets another image start.
+    private long smallest;
     // Uploads the render thread may not have taken yet. Their memory is still in use.
     private readonly Queue<(int Frame, int Size)> uploading = new();
     private Texture2D uploaded;
@@ -56,10 +66,15 @@ internal sealed class TexturePrefetch
         if (draft.Decorations.Count < 32 || !RenderGuard.Active<FastJsonAndDecodeModule>() ||
             IntPtr.Size != 8 || GCS.internalLevelName != null || ADOBase.isBundleLevel || !Replaceable()) return;
         TextureCache.Open();
+        long memory = (long)SystemInfo.systemMemorySize << 20, graphics = (long)SystemInfo.graphicsMemorySize << 20;
+        // 16 GB systems report a little less.
+        bool large = memory > 12L << 30;
         var batch = current = new TexturePrefetch
         {
             direct = true, maxSide = SystemInfo.maxTextureSize,
-            budget = Math.Clamp((long)SystemInfo.systemMemorySize << 17, 384L << 20, 768L << 20)
+            budget = Math.Clamp(memory / 8, 384L << 20, 768L << 20),
+            limit = Math.Clamp(Math.Min(memory / (large ? 4 : 8), graphics / 2), 512L << 20, 8L << 30),
+            most = large ? 8192 : 2048
         };
         string directory = Path.GetDirectoryName(chart);
         // Speculation is restricted to plain local names. A miss only costs a stock decode.
@@ -241,7 +256,7 @@ internal sealed class TexturePrefetch
                 {
                     probing--;
                     if (!done) Fail(image);
-                    else if (direct) { image.Step = Step.Sized; sized.Add(image); }
+                    else if (direct) { image.Step = Step.Sized; sized.Add(image); added = true; }
                     else { image.Step = Step.Decode; work.Enqueue(image); }
                 }
                 else
@@ -266,34 +281,26 @@ internal sealed class TexturePrefetch
         // for the native texture waits until the render thread has taken everything before it.
         bool taken = waiting && reserved > budget / 2 && uploaded && uploaded.GetNativeTexturePtr() != IntPtr.Zero;
         while (uploading.Count != 0 && (taken || waiting && !uploaded || Time.frameCount - uploading.Peek().Frame >= 2)) reserved -= uploading.Dequeue().Size;
-        Image[] done;
+        var done = Array.Empty<Image>();
         lock (work)
-        {
-            done = finished.ToArray();
-            finished.Clear();
-        }
+            if (finished.Count != 0)
+            {
+                done = finished.ToArray();
+                finished.Clear();
+            }
         bool progress = false;
         foreach (var image in done) progress |= Publish(image);
         // Until every file is known, the smallest of each kind is not.
         lock (work)
         {
             if (probing > 0 || sized.Count == 0) return progress;
-            sized.Sort((a, b) => b.Size.CompareTo(a.Size));
         }
-        for (int i = sized.Count - 1; i >= 0; i--)
-        {
-            var image = sized[i];
-            if (image.Cached != null || verified.ContainsKey(image.Profile)) continue;
-            if (image.Deep)
-            {
-                verified.Add(image.Profile, new Sample { Image = image, Known = true, Valid = Image.Narrowing(image.Profile) != 0 });
-                continue;
-            }
-            // The check decodes the file twice, which only pays off for a kind with several files.
-            if (sized.FindIndex(other => other != image && other.Cached == null && other.Profile == image.Profile) >= 0) TakeSample(image);
-            else verified.Add(image.Profile, new Sample { Image = image, Known = true });
-        }
+        // The workers leave the list alone from here: nothing is left to probe.
+        bool first = added;
+        if (first) Arrange();
+        else if (!Fits(smallest) && wanted?.Step != Step.Sized) return progress;
         int kept = 0;
+        smallest = long.MaxValue;
         for (int i = 0; i < sized.Count; i++)
         {
             var image = sized[i];
@@ -305,12 +312,52 @@ internal sealed class TexturePrefetch
                 continue;
             }
             if (image.Cached == null) image.Format = sample.Image.Format;
-            if (reserved != 0 && reserved + image.Size > budget && !(known && sample.Image == image)) { sized[kept++] = image; continue; }
+            // In chart order, a later image must not take the room an earlier one waits for.
+            if (image != wanted && !(known && sample.Image == image) && (ordered && kept != 0 || !Fits(image.Size)))
+            {
+                if (!ordered || kept == 0) smallest = Math.Min(smallest, image.Size);
+                if (ordered && !first && wanted?.Step != Step.Sized)
+                {
+                    // Nothing behind this one can start. Only the first pass has samples to look for.
+                    sized.RemoveRange(kept, i - kept);
+                    return progress;
+                }
+                sized[kept++] = image;
+                continue;
+            }
             Allocate(image);
             progress = true;
         }
         sized.RemoveRange(kept, sized.Count - kept);
         return progress;
+    }
+
+    private bool Fits(long size) => (reserved == 0 || reserved + size <= budget) &&
+        (reserved + held == 0 || reserved + held + size <= limit);
+
+    // Once for each set of probed files: picks the sample of every new kind, then the order of the work.
+    private void Arrange()
+    {
+        added = false;
+        sized.Sort((a, b) => b.Size.CompareTo(a.Size));
+        long total = reserved + held;
+        for (int i = sized.Count - 1; i >= 0; i--)
+        {
+            var image = sized[i];
+            total += image.Size;
+            if (image.Cached != null || verified.ContainsKey(image.Profile)) continue;
+            if (image.Deep)
+            {
+                verified.Add(image.Profile, new Sample { Image = image, Known = true, Valid = Image.Narrowing(image.Profile) != 0 });
+                continue;
+            }
+            // The check decodes the file twice, which only pays off for a kind with several files.
+            if (sized.FindIndex(other => other != image && other.Cached == null && other.Profile == image.Profile) >= 0) TakeSample(image);
+            else verified.Add(image.Profile, new Sample { Image = image, Known = true });
+        }
+        // Largest first keeps the workers evenly busy. With too little room for everything, the next request matters more.
+        ordered = total > limit;
+        if (ordered) sized.Sort((a, b) => a.Order.CompareTo(b.Order));
     }
 
     // Decode the smallest file of a kind with the player as well: its orientation, channels and gamma decide.
@@ -386,6 +433,7 @@ internal sealed class TexturePrefetch
         uploaded = image.Texture;
         if (image.Cached == null) CacheWriter.Add(image);
         image.Step = Step.Ready;
+        held += image.Held = image.Size;
         return true;
     }
 
@@ -422,7 +470,7 @@ internal sealed class TexturePrefetch
         Image image;
         lock (work)
         {
-            if (stock.Count == 0) return false;
+            if (stock.Count == 0 || reserved + held >= limit) return false;
             image = stock[stock.Count - 1];
             stock.RemoveAt(stock.Count - 1);
         }
@@ -430,7 +478,11 @@ internal sealed class TexturePrefetch
         preloading = true;
         try { image.Texture = TextureManager.LoadTexture(image.Path, out _); }
         finally { preloading = false; }
-        if (image.Texture) image.Step = Step.Ready;
+        if (image.Texture)
+        {
+            image.Step = Step.Ready;
+            held += image.Held = 4L * image.Texture.width * image.Texture.height;
+        }
         return true;
     }
 
@@ -438,6 +490,7 @@ internal sealed class TexturePrefetch
     internal Image Take(string path)
     {
         if (!images.TryGetValue(path, out var image)) return null;
+        wanted = image;
         while (image.Step is not (Step.Ready or Step.Stock))
         {
             if (direct && (Pump(true) || LoadStock())) continue;
@@ -447,8 +500,12 @@ internal sealed class TexturePrefetch
                 if (!direct || finished.Count == 0 || active > 0) Monitor.Wait(work, 20);
             }
         }
+        wanted = null;
         images.Remove(path);
         image.Dropped = true;
+        held -= image.Held;
+        // A row of finished images must not leave the workers idle.
+        if (direct) Pump();
         if (image.Step != Step.Stock && !image.Failed) return image;
         image.Dispose();
         return null;
@@ -504,7 +561,7 @@ internal sealed class TexturePrefetch
         internal TextureCache.Entry Cached;
         internal Step Step;
         internal bool Failed, Dropped;
-        internal long Length, Time;
+        internal long Length, Time, Held;
         internal int Width, Height, Profile, Next, Finished, Order;
         internal TextureFormat Format = TextureFormat.RGBA32;
         internal IntPtr Pixels;
