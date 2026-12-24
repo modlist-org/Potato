@@ -180,6 +180,10 @@ float4 Head(float2 uv) {
 float4 Store(float4 v) {
     // GPUs convert to 8 bits differently. NVIDIA keeps only 12 bits first. FilterFusion picks the one that passes its test.
     precise float4 r = _Round != 0.0 ? ceil(floor(saturate(v) * 4096.0) * (255.0 / 4096.0) - 0.5) : floor(saturate(v) * 255.0 + 0.5);
+#ifdef SHADER_API_METAL
+    // Apple GPUs round exactly, but the sum above can reach the next integer from just below the half.
+    if (_Round == 0.0) r -= mad(saturate(v), 255.0, 0.5 - r) < 0.0 ? 1.0 : 0.0;
+#endif
     precise float4 z = r * 0.00392156862745098;
 #ifdef SHADER_API_VULKAN
     z = max(z, _Round - 1.0);
