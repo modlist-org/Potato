@@ -35,6 +35,16 @@ The build finds the default Steam folder on macOS and Linux. Set `GameDir` for a
 
 6. Remove the launch options and `Mods/ChartProbe`.
 
+## Screenshots
+
+A separate request takes screenshots instead of timing frames. Prepare it in its own directory with up to 20 song times, at least 0.5 seconds apart. Then follow steps 2 to 6 above with this request.
+
+```sh
+tests/ChartProbe/probe.sh visual "/path/to/chart/level.adofai" /tmp/probe-visual 12 30.5 61
+```
+
+Playback runs in real time. Each shot is the first finished frame at or after its time, so two captures can differ by about a frame. `LABEL.tsv` has one row for each shot with its actual frame and song time, plus `target_s` and `image`. The images are `LABEL-01.png`, `LABEL-02.png` and so on. Use the same window size for both captures, hide mod overlays, and compare the song times before judging small differences in moving objects. Random effects can also differ. Do not use these runs for timing: reading the screen slows the frames around each shot.
+
 ## Output
 
 Each capture writes two files beside `request.txt`. An existing label is refused.
@@ -52,10 +62,12 @@ Each capture writes two files beside `request.txt`. An existing label is refused
 
 Rows start at the first frame at or after FROM and end with the first frame at or after TO. They stay in memory until the range ends. A capture cut short keeps its rows but reports `RESULT FAIL`.
 
+The probe gives up after 180 seconds without the main menu, 120 without the editor, 10 minutes of chart and song loading, or 120 seconds without playback. During playback it stops if the song position does not advance for 10 seconds, or if playback takes 60 seconds longer than twice the expected time. The game can keep advancing the song position when audio output stops, so compare `audio-playing` and `audio-time` in the `setup` lines too. A frozen game cannot time out.
+
 ## Comparing
 
 - Compare `setup`, `system` and `mods` between captures first. Only the mod under test should differ.
 - By default VSync and the FPS limit are off for that session. Set `Uncapped=0` when running `prepare` to keep the player's settings.
 - `chart loaded` means the editor finished opening the chart. `song loaded` means its audio clip is available. The probe cannot see textures that a mod still loads in the background. Raise `Settle` (default 5 seconds) if images appear late.
 - The operating system and Potato's texture cache make later loads faster. Do not treat the first and later loads as equal.
-- The probe opens only the copy and never saves it. `verify` confirms that the original and copied `.adofai` files are unchanged. The game's last opened file setting is restored after loading.
+- The probe opens only the copy and never saves it. `verify` confirms that the original and copied `.adofai` files are unchanged. The last opened file, last used folder, autoplay, VSync and FPS limit are restored before the game quits. A crash or force quit skips this.
