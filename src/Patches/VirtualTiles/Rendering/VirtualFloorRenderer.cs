@@ -129,7 +129,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             if ((hold || initialized && (visible == frame - 1 || visible == frame && written)) &&
                 (!written || opacity != alpha || multiplier != glow))
             {
-                Top = new Color(1, 1, 1, alpha * glow * .8f);
+                Top = LightColor(alpha, glow);
                 opacity = alpha;
                 multiplier = glow;
                 written = true;
@@ -142,6 +142,9 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         internal readonly int Seen => initialized ? visible : int.MinValue;
         internal void Touch(int frame) { if (frame > visible) visible = frame; }
     }
+
+    // The stock light is a SpriteRenderer, which clamps its colour. Track opacity alone can reach 10000%.
+    internal static Color LightColor(float opacity, float glow) => new(1, 1, 1, Mathf.Clamp01(opacity * glow * .8f));
     private Vector2 dimensions;
     private bool inset, hex, customShadow, animateSpeed, paused;
     private float bpm;
@@ -633,7 +636,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         void RememberLight(int slot, in TilePose pose, in Matrix4x4 transform)
         {
             lightTransforms[slot] = transform * top.Local;
-            lightColors[slot] = new Color(1, 1, 1, pose.DisableGlow ? 0 : pose.Opacity * pose.Glow * .8f);
+            lightColors[slot] = pose.DisableGlow ? new Color(1, 1, 1, 0) : LightColor(pose.Opacity, pose.Glow);
         }
 
         bool Light(int slot) => lightColors[slot].a <= 0 ||
@@ -722,7 +725,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             bottomMatrix = matrix * bottom.Local;
             hasBottom = Include(bottom.Mesh.Bounds, bottomMatrix, ref footprint, ref passes);
         }
-        Color topColor = new(1, 1, 1, pose.Opacity * pose.Glow * .8f);
+        Color topColor = LightColor(pose.Opacity, pose.Glow);
         if (editor == null && !staticTrack && top.Mesh != null && tree.FullDetail)
         {
             bool seen = lights.TryGetValue(floor.Id, out var light);
