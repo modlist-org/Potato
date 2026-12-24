@@ -1,0 +1,9 @@
+{
+  "Id": "ChartProbe",
+  "DisplayName": "Chart Probe (test helper)",
+  "Author": "modlist.org",
+  "Version": "1.0.0",
+  "ManagerVersion": "0.22.14.0",
+  "AssemblyName": "ChartProbe.dll",
+  "EntryMethod": "ChartProbe.Load"
+}
