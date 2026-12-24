@@ -8,13 +8,15 @@ using UnityEngine;
 
 namespace Potato;
 
-// Fills the disk cache after a load, on one low-priority thread that waits while a level plays.
+// Fills the disk cache after a load, on one low-priority thread that waits while a level plays. Images an earlier level
+// left behind follow those of the latest one, and take only the room that leaves.
 internal static class CacheWriter
 {
     // Smaller files decode about as fast as a cache file opens.
     private const int Smallest = 256 << 10;
     private const long Budget = 512L << 20;
-    private static readonly Queue<TexturePrefetch.Image> queue = new();
+    // One queue per load, the latest last. None is empty.
+    private static readonly List<Queue<TexturePrefetch.Image>> queue = new();
     private static long copied;
     private static bool running;
 
@@ -23,7 +25,7 @@ internal static class CacheWriter
     {
         if (!TextureCache.Enabled || image.Size < Smallest) return;
         lock (queue)
-            queue.Enqueue(new TexturePrefetch.Image { Path = image.Path, Length = image.Length, Time = image.Time,
+            Enqueue(new TexturePrefetch.Image { Path = image.Path, Length = image.Length, Time = image.Time,
                 Width = image.Width, Height = image.Height, Profile = image.Profile, Format = image.Format });
     }
 
@@ -40,9 +42,41 @@ internal static class CacheWriter
         lock (queue)
         {
             copied += raw.Length;
-            queue.Enqueue(new TexturePrefetch.Image { Path = path, Length = length, Time = file.LastWriteTimeUtc.Ticks,
+            Enqueue(new TexturePrefetch.Image { Path = path, Length = length, Time = file.LastWriteTimeUtc.Ticks,
                 Width = texture.width, Height = texture.height, Format = texture.format, Pixels = pixels });
         }
+    }
+
+    private static void Enqueue(TexturePrefetch.Image image)
+    {
+        image.Load = TextureCache.Load;
+        if (queue.Count == 0 || queue[queue.Count - 1].Peek().Load != image.Load) queue.Add(new());
+        queue[queue.Count - 1].Enqueue(image);
+    }
+
+    private static TexturePrefetch.Image Dequeue()
+    {
+        var images = queue[queue.Count - 1];
+        var image = images.Dequeue();
+        if (images.Count == 0) queue.RemoveAt(queue.Count - 1);
+        return image;
+    }
+
+    // The cache is full of this load and later ones. A smaller image might still fit, but finding it means decoding and
+    // packing the rest as well.
+    private static void Drop(int load)
+    {
+        lock (queue)
+            while (queue.Count > 0 && queue[0].Peek().Load <= load)
+            {
+                foreach (var image in queue[0])
+                {
+                    if (image.Pixels == IntPtr.Zero) continue;
+                    copied -= image.Size;
+                    Marshal.FreeHGlobal(image.Pixels);
+                }
+                queue.RemoveAt(0);
+            }
     }
 
     internal static void Start()
@@ -65,12 +99,13 @@ internal static class CacheWriter
             lock (queue)
             {
                 if (queue.Count == 0) { running = false; return; }
-                image = queue.Dequeue();
+                image = Dequeue();
             }
             bool copy = image.Pixels != IntPtr.Zero;
             int size = image.Size;
             try
             {
+                if (TextureCache.Superseded(image)) continue;
                 var file = new FileInfo(image.Path);
                 if (!file.Exists || file.Length != image.Length || file.LastWriteTimeUtc.Ticks != image.Time) continue;
                 if (copy) Reorder(image);
@@ -79,7 +114,8 @@ internal static class CacheWriter
                     image.Pixels = Marshal.AllocHGlobal(size);
                     if (!image.Decode(ref buffer)) continue;
                 }
-                TextureCache.Write(image.Path, image.Length, image.Time, image.Width, image.Height, image.Format, image.Pixels, size);
+                if (!TextureCache.Write(image.Load, image.Path, image.Length, image.Time, image.Width, image.Height, image.Format,
+                    image.Pixels, size)) Drop(image.Load);
             }
             // The next load decodes this file again.
             catch (Exception) { }

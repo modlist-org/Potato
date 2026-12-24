@@ -499,7 +499,7 @@ internal sealed class TexturePrefetch
         internal Step Step;
         internal bool Failed, Dropped;
         internal long Length, Time;
-        internal int Width, Height, Profile, Next, Finished;
+        internal int Width, Height, Profile, Next, Finished, Load;
         internal TextureFormat Format = TextureFormat.RGBA32;
         internal IntPtr Pixels;
         private byte[] Bytes;
