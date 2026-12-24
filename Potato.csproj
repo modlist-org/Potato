@@ -8,8 +8,11 @@
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
     <NoStdLib>true</NoStdLib>
     <DebugType>none</DebugType>
+    <GameDir Condition="'$(GameDir)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">$(HOME)/Library/Application Support/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
     <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
     <Managed>$(GameDir)/ADanceOfFireAndIce_Data/Managed</Managed>
+    <MacManaged>$(GameDir)/ADanceOfFireAndIce.app/Contents/Resources/Data/Managed</MacManaged>
+    <Managed Condition="!Exists('$(Managed)') and Exists('$(MacManaged)')">$(MacManaged)</Managed>
     <UMM>$(Managed)/UnityModManager</UMM>
     <UMM Condition="Exists('$(GameDir)/UnityModManager/UnityModManager.dll')">$(GameDir)/UnityModManager</UMM>
     <FrameworkPathOverride>$(Managed)</FrameworkPathOverride>
