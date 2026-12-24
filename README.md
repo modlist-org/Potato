@@ -38,4 +38,4 @@ Close the game. Copy `bin/Release/net472/Potato.dll` and `Info.json` into `Mods/
 
 ## License
 
-Potato is available under [AGPL-3.0-only](LICENSE). Yunizun reserves exclusive rights to use, distribute and offer separate proprietary licenses for the project and contributions. Read the [contribution agreement](CONTRIBUTING.md) before submitting changes.
+Potato is available under [AGPL-3.0-only](LICENSE). Yunizun reserves exclusive rights to use, distribute and offer separate proprietary licenses for the project and contributions; see [NOTICE](NOTICE) and the [contribution agreement](CONTRIBUTING.md) before submitting changes.
