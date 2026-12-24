@@ -68,6 +68,7 @@ internal sealed partial class VirtualFixture
         EventTables70();
         EventOutlines70();
         DeepPng70(dir);
+        SystemZlib(dir);
         Console.WriteLine("4.4 parallel PNG and clean return PASS");
     }
 
