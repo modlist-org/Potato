@@ -14,7 +14,7 @@ export QuartzFixture GameDir="$game"
 # Mono maps assemblies in place. Keep concurrent builds and test runs off those files.
 release=$(mktemp -d "$PWD/obj/tests.XXXXXXXX")
 trap 'rm -rf -- "$release"' EXIT
-cp bin/Release/net472/Potato.dll "$release/"
+cp bin/Release/netstandard2.1/Potato.dll "$release/"
 if [[ -n ${SeedbeanChart:-} ]]; then
     # Preserve spaces and apostrophes for the file-URI tests.
     cp --reflink=auto -- "$SeedbeanChart" "$release/"

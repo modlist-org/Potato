@@ -95,7 +95,7 @@ dotnet build Potato.csproj -c Release
 > The build reads game and mod manager assemblies from the default Linux Steam installation. For another location, append `-p:GameDir="/path/to/game"` to the command.
 
 1. Close the game.
-2. Copy `bin/Release/net472/Potato.dll` and `Info.json` into `Mods/Potato/` under the game directory.
+2. Copy `bin/Release/netstandard2.1/Potato.dll` and `Info.json` into `Mods/Potato/` under the game directory.
 3. Launch the game and enable **Potato** in Unity Mod Manager.
 
 ## License

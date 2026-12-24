@@ -23,7 +23,7 @@ sed -i -E -e '/<Mod Id="(CalibrationFixer|Potato|Quartz)"/s/Enabled="false"/Enab
     -e 's/<ShowOnStart>[0-9]+/<ShowOnStart>0/' -e 's/<CheckUpdates>[0-9]+/<CheckUpdates>0/' "$root/UnityModManager/Params.xml"
 if [[ -z ${POTATO_PROBE:-} || $POTATO_PROBE = seedcamera ]]; then cp "$chart" "$root/chart/level.adofai"; fi
 cp "$(dirname "$chart")"/*.ogg "$root/chart/"
-cp Info.json bin/Release/net472/Potato.dll "$root/Mods/Potato/"
+cp Info.json bin/Release/netstandard2.1/Potato.dll "$root/Mods/Potato/"
 if [[ -f "$game/Mods/Potato/Settings.xml" ]]; then cp "$game/Mods/Potato/Settings.xml" "$root/Mods/Potato/"; fi
 if [[ -z ${POTATO_PROBE:-} ]]; then
     cp -aL "$game"/Mods/{CalibrationFixer,Quartz} "$root/Mods/"

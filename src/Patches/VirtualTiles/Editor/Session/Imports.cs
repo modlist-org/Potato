@@ -41,7 +41,7 @@ internal sealed partial class EditorSession
     private static string Extract(string path, out string directory, CancellationToken token)
     {
         directory = TempDirectory();
-        // The game ships System.IO.Compression; the mod's net472 reference set omits it.
+        // The game ships System.IO.Compression; the mod's reference set omits it.
         var assembly = Assembly.Load("System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
         var archive = assembly.GetType("System.IO.Compression.ZipArchive", true);
         var entry = assembly.GetType("System.IO.Compression.ZipArchiveEntry", true);
