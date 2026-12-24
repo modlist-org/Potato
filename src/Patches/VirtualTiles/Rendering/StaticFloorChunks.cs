@@ -124,7 +124,8 @@ internal sealed partial class VirtualDrawBuffers
     {
         // Lowering subMeshCount also cuts the index buffer. Keep the count and empty the rest.
         if (count > mesh.subMeshCount) mesh.subMeshCount = count;
-        for (int i = count; i < mesh.subMeshCount; i++) mesh.SetSubMesh(i, new SubMeshDescriptor(0, 0), Quiet);
+        // Unity logs a warning when a range overlaps one that is still stale. Run 0, if any, is written first, so it needs no clear.
+        for (int i = Math.Min(count, 1), total = mesh.subMeshCount; i < total; i++) mesh.SetSubMesh(i, new SubMeshDescriptor(0, 0), Quiet);
         for (int i = 0; i < count; i++)
         {
             ref var run = ref runs[i];
