@@ -24,8 +24,10 @@ internal static class FilterFusionTest
         new[] { new Vector4(4, 0), new Vector4(.71f, 1.3f), new Vector4(2, 0, 1), new Vector4(.37f, .2f, 1) }
     };
 
-    // One bit for each program whose output was exact.
-    internal static int Run(Material[] programs, Shader[] originals)
+    // One bit for each program whose output was exact. Tries each rounding from the given one down to 0 until program 0
+    // is exact. One difference rejects a program, and no other program is usable without program 0, so the rest is not
+    // drawn. The counts cover only what the last rounding compared.
+    internal static int Run(Material[] programs, Shader[] originals, int rounding)
     {
         Compared = Differing = 0;
         var active = RenderTexture.active;
@@ -51,26 +53,33 @@ internal static class FilterFusionTest
         {
             source.SetPixels32(pixels);
             source.Apply(false);
-            Graphics.Blit(source, glow, new Vector2(.9f, .9f), Vector2.zero);
             for (int i = 0; i < originals.Length; i++)
                 if (originals[i] is not null)
                 {
                     if (!originals[i]) return 0;
                     materials[i] = new Material(originals[i]);
                 }
-            for (int program = 0; program < programs.Length; program++)
+            for (; rounding >= 0 && exact == 0; rounding--)
             {
-                if (program == 3 && !materials[13]) continue;
-                int before = Differing;
-                int variants = program == 0 ? chains.Length : heads[program].Length;
-                for (int v = 0; v < variants; v++)
-                    if (program == 0) Compare(program, v, chains[v], programs, materials, source, rt, read, glow);
-                    else
+                Compared = Differing = 0;
+                foreach (var program in programs) program.SetFloat("_Round", rounding);
+                for (int program = 0; program < programs.Length; program++)
+                {
+                    if (program == 3)
                     {
-                        Compare(program, v, new (int, float)[0], programs, materials, source, rt, read, glow);
-                        Compare(program, v, chains[5 + v % 4], programs, materials, source, rt, read, glow);
+                        if (!materials[13]) continue;
+                        Graphics.Blit(source, glow, new Vector2(.9f, .9f), Vector2.zero);
                     }
-                if (Differing == before) exact |= 1 << program;
+                    bool same = true;
+                    int variants = program == 0 ? chains.Length : heads[program].Length;
+                    for (int v = 0; v < variants && same; v++)
+                        if (program == 0) same = Compare(program, v, chains[v], programs, materials, source, rt, read, glow);
+                        else
+                            same = Compare(program, v, new (int, float)[0], programs, materials, source, rt, read, glow) &&
+                                Compare(program, v, chains[5 + v % 4], programs, materials, source, rt, read, glow);
+                    if (same) exact |= 1 << program;
+                    else if (program == 0) break;
+                }
             }
         }
         finally
@@ -93,7 +102,7 @@ internal static class FilterFusionTest
         return image;
     }
 
-    private static void Compare(int program, int variant, (int kind, float value)[] chain, Material[] programs,
+    private static bool Compare(int program, int variant, (int kind, float value)[] chain, Material[] programs,
         Material[] materials, Texture2D source, RenderTexture[] rt, Texture2D read, Texture glow)
     {
         const float time = 37.77f;
@@ -150,7 +159,9 @@ internal static class FilterFusionTest
         FilterFusion.Draw(programs[program], source, rt[next], count, head, steps);
         var got = Read(rt[next], read);
         Compared += want.Length;
+        int before = Differing;
         for (int i = 0; i < want.Length; i++) if (want[i] != got[i]) Differing++;
+        return Differing == before;
     }
 
     private static byte[] Read(RenderTexture image, Texture2D read)
