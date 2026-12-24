@@ -104,11 +104,7 @@ float4 Head(float2 uv) {
     w.xy = max(w.xy, 0.0);
 #endif
     float3 p = sin(float3(mad(uv.y, 31.0, mad(time, 0.33, 0.3)), mad(time, float2(0.3, 0.7), w.xy)));
-#ifdef SHADER_API_METAL
-    float b = p.y * (p.z * p.x);
-#else
     float b = p.x * (p.z * p.y);
-#endif
     precise float3 k = uv.xyy + 0.001;
     precise float2 q = float2(mad(b, 0.0017, 0.025) * 0.75, -0.015) + k.xy;
 #if defined(SHADER_API_VULKAN) || defined(SHADER_API_METAL)
@@ -120,7 +116,7 @@ float4 Head(float2 uv) {
     c = MAD(TEX(q).xyz, float3(0.08, 0.05, 0.08), c);
 #ifdef SHADER_API_METAL
     c = clamp(mad(c, 0.6, c * c * 0.4), 0.0, 1.0);
-    float v = 16.0 * ((uv.x * (uv.y * (1.0 - uv.x))) * (1.0 - uv.y));
+    float v = 16.0 * (((uv.x * uv.y) * (1.0 - uv.x)) * (1.0 - uv.y));
     float l = mad(sin(mad(uv.y * _Head[1].y, 1.5, 3.5 * time)), 0.35, 0.35);
     float f = mad(sin(110.0 * time), 0.01, 1.0);
     f = mad(min(floor(sin(mad(uv.y, 6.0, time * 2.6)) + 1.95), 1.1), 0.25, f);
