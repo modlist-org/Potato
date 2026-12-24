@@ -235,7 +235,7 @@ internal sealed partial class VirtualFixture
     private delegate void SetCount45(IntPtr mesh, int count);
     private delegate void SetSubmesh45(IntPtr mesh, int index, ref SubMeshDescriptor value, MeshUpdateFlags flags);
     private static readonly List<(int Start, int Count)> submeshes45 = new() { (0, 0) };
-    private static int indices45;
+    private static int indices45, overlaps45;
     private static readonly GetCount45 GetCount = _ => submeshes45.Count;
     // Unity cuts the index buffer at the first removed submesh.
     private static readonly SetCount45 SetCount = (_, count) =>
@@ -248,7 +248,12 @@ internal sealed partial class VirtualFixture
         while (submeshes45.Count < count) submeshes45.Add((0, 0));
     };
     private static readonly SetSubmesh45 SetSubmesh = (IntPtr _, int index, ref SubMeshDescriptor value, MeshUpdateFlags _) =>
-        submeshes45[index] = (value.indexStart, value.indexCount);
+    {
+        int start = value.indexStart, end = start + value.indexCount;
+        for (int i = 0; i < submeshes45.Count; i++)
+            if (i != index && start < submeshes45[i].Start + submeshes45[i].Count && submeshes45[i].Start < end) overlaps45++;
+        submeshes45[index] = (start, value.indexCount);
+    };
 
     // An icon frame can merge runs before the page's first draw uploads its indices.
     private static void Submeshes45()
@@ -275,6 +280,19 @@ internal sealed partial class VirtualFixture
                     $"submesh {i} of {count} runs");
         }
         Console.WriteLine("4.6 page submeshes: fewer runs keep every index and empty the rest PASS");
+
+        // The same run count with moved boundaries, as when a recolour crosses a page.
+        overlaps45 = 0;
+        page.RunCount = 3;
+        foreach (var (a, b) in new[] { (10, 20), (30, 50), (5, 10), (45, 55), (20, 40) })
+        {
+            (page.Runs[0].Start, page.Runs[0].End) = (0, a);
+            (page.Runs[1].Start, page.Runs[1].End) = (a, b);
+            (page.Runs[2].Start, page.Runs[2].End) = (b, page.Indices);
+            VirtualDrawBuffers.SetRuns(mesh, page);
+        }
+        Check(overlaps45 == 0, $"{overlaps45} submesh writes overlapped a stale range");
+        Console.WriteLine("page submeshes: moved boundaries never overlap a stale range PASS");
     }
 
     private static void Cache45()
