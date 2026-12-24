@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+# Runs the managed checks against the installed game on Linux or macOS. Needs a Release build, dotnet, mono and python3.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-game=${GameDir:-"$HOME/.local/share/Steam/steamapps/common/A Dance of Fire and Ice"}
+steam="$HOME/.local/share/Steam"
+[[ $(uname) != Darwin ]] || steam="$HOME/Library/Application Support/Steam"
+game=${GameDir:-"$steam/steamapps/common/A Dance of Fire and Ice"}
 managed="$game/ADanceOfFireAndIce_Data/Managed"
+mac="$game/ADanceOfFireAndIce.app/Contents/Resources/Data/Managed"
+[[ -d "$managed" || ! -d "$mac" ]] || managed="$mac"
 umm="$game/UnityModManager"
 [[ -f "$umm/UnityModManager.dll" ]] || umm="$managed/UnityModManager"
 archive=journal/001797746798999-00-profile/files/9/Runtime/versions/3.0.8-alpha-11/QuartzUmm.dll
@@ -17,7 +22,7 @@ trap 'rm -rf -- "$release"' EXIT
 cp bin/Release/netstandard2.1/Potato.dll "$release/"
 if [[ -n ${SeedbeanChart:-} ]]; then
     # Preserve spaces and apostrophes for the file-URI tests.
-    cp --reflink=auto -- "$SeedbeanChart" "$release/"
+    cp -- "$SeedbeanChart" "$release/"
     export SeedbeanChart="$release/${SeedbeanChart##*/}"
 fi
 export LevelEditorProperties="$release/metadata.json"
@@ -36,7 +41,13 @@ with open(sys.argv[1], 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_R
         out.write(m[i+4:i+4+size])
 PY
 sdk=$(dotnet --version)
-csc=$(dotnet --list-sdks | awk -v v="$sdk" '$1==v {print substr($2,2,length($2)-2)}')
+csc=$(dotnet --list-sdks | awk -v v="$sdk" '$1==v {sub(/^[^ ]+ \[/, ""); sub(/\]$/, ""); print}')
+# Mono needs the class libraries it was built with before the game's.
+corlib=/usr/lib/mono/4.5
+if [[ ! -d $corlib ]]; then
+    mono=$(realpath "$(command -v mono)")
+    corlib="${mono%/bin/*}/lib/mono/4.5"
+fi
 refs=("$release/Potato.dll" "$umm/0Harmony.dll" "$umm/UnityModManager.dll"
       "$managed"/{mscorlib,System,System.Core,System.Xml,netstandard,Assembly-CSharp,Assembly-CSharp-firstpass,RDTools,DOTween,UnityEngine.CoreModule,UnityEngine.AudioModule,UnityEngine.TextRenderingModule,UnityEngine.ParticleSystemModule}.dll)
 for suite in "${@:-UnifiedVerifier}"; do
@@ -44,7 +55,7 @@ for suite in "${@:-UnifiedVerifier}"; do
     mkdir "$TMPDIR"
     dotnet "$csc/$sdk/Roslyn/bincore/csc.dll" -nologo -nostdlib+ -noconfig -optimize+ \
         -out:"$release/$suite.exe" "${refs[@]/#/-r:}" tests/VirtualFixture.cs "tests/$suite"/*.cs
-    export MONO_PATH="/usr/lib/mono/4.5:$release:$umm:$managed"
+    export MONO_PATH="$corlib:$release:$umm:$managed"
     mono "$release/$suite.exe"
     if [[ $suite == UnifiedVerifier ]]; then
         if [[ -n ${OriginalCharts:-} ]]; then
