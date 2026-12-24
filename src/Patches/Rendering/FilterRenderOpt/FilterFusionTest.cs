@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Potato;
 
@@ -6,7 +7,11 @@ namespace Potato;
 // Drivers round and join multiplications differently, so nothing short of equal output is accepted.
 internal static class FilterFusionTest
 {
-    private const int Width = 512, Height = 256;
+    // Metal compiles the game's shaders with fast math, so another GPU or macOS may reorder them. Rounding to 8 bits hides
+    // most of that, so Metal compares single filters unrounded. An image that is a power of two wide and high hides some
+    // of it too, because every coordinate is then exact.
+    private static readonly bool metal = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Metal;
+    private static readonly int Width = metal ? 518 : 512, Height = metal ? 259 : 256;
     internal static int Compared, Differing;
 
     // Kinds and values as FilterFusion numbers them.
@@ -30,6 +35,8 @@ internal static class FilterFusionTest
     internal static int Run(Material[] programs, Shader[] originals, int rounding)
     {
         Compared = Differing = 0;
+        // Without an unrounded target the check would be weaker, so nothing is accepted.
+        if (metal && !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat)) return 0;
         var active = RenderTexture.active;
         var materials = new Material[originals.Length];
         var random = new System.Random(50);
@@ -43,7 +50,8 @@ internal static class FilterFusionTest
         }
         var source = new Texture2D(Width, Height, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
         var read = new Texture2D(Width, Height, TextureFormat.RGBA32, false);
-        var rt = new[] { Rent(), Rent() };
+        var rt = metal ? new[] { Rent(), Rent(), Rent(RenderTextureFormat.ARGBFloat), Rent(RenderTextureFormat.ARGBFloat) }
+            : new[] { Rent(), Rent() };
         // Any image that is not a multiple of 1 / 255 will do for the glow.
         var glow = RenderTexture.GetTemporary(Width / 4, Height / 4, 0, RenderTextureFormat.ARGBHalf);
         glow.filterMode = FilterMode.Bilinear;
@@ -94,9 +102,9 @@ internal static class FilterFusionTest
         return exact;
     }
 
-    private static RenderTexture Rent()
+    private static RenderTexture Rent(RenderTextureFormat format = RenderTextureFormat.ARGB32)
     {
-        var image = RenderTexture.GetTemporary(Width, Height, 0, RenderTextureFormat.ARGB32);
+        var image = RenderTexture.GetTemporary(Width, Height, 0, format);
         image.filterMode = FilterMode.Bilinear;
         image.wrapMode = TextureWrapMode.Clamp;
         return image;
@@ -106,8 +114,13 @@ internal static class FilterFusionTest
         Material[] materials, Texture2D source, RenderTexture[] rt, Texture2D read, Texture glow)
     {
         const float time = 37.77f;
+        // The first four chains, and a first filter on its own, are one pass each.
+        bool raw = metal && (program == 0 ? variant < 4 : chain.Length == 0);
+        // A quarter of the rows unrounded is as much to read as all of them rounded.
+        if (metal && !read.Reinitialize(Width, raw ? Height / 4 : Height, raw ? TextureFormat.RGBAFloat : TextureFormat.RGBA32, false))
+            return false;
         Texture current = source;
-        int next = 0, count = 0;
+        int next = raw ? 2 : 0, count = 0;
         var head = new Vector4[2];
         var steps = new Vector4[8];
         void Pass(Material material, int pass = -1)
@@ -158,16 +171,22 @@ internal static class FilterFusionTest
         var want = Read((RenderTexture)current, read);
         FilterFusion.Draw(programs[program], source, rt[next], count, head, steps);
         var got = Read(rt[next], read);
-        Compared += want.Length;
-        int before = Differing;
-        for (int i = 0; i < want.Length; i++) if (want[i] != got[i]) Differing++;
+        int before = Differing, bytes = raw ? sizeof(float) : 1;
+        Compared += want.Length / bytes;
+        for (int i = 0; i < want.Length; i++)
+            if (want[i] != got[i])
+            {
+                Differing++;
+                // Count each channel once, however many of its bytes differ.
+                i |= bytes - 1;
+            }
         return Differing == before;
     }
 
     private static byte[] Read(RenderTexture image, Texture2D read)
     {
         RenderTexture.active = image;
-        read.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
+        read.ReadPixels(new Rect(0, 0, read.width, read.height), 0, 0, false);
         return read.GetRawTextureData();
     }
 }
