@@ -111,13 +111,8 @@ internal static class FilterFusion
         for (int i = 0; i < Programs; i++)
             programs[i] = new Material(shaders[i]) { hideFlags = HideFlags.HideAndDontSave };
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        int exact = 0;
         // The portable programs know two ways to round to 8 bits: 1 is NVIDIA's, 0 the plain one. The GLCore ones ignore this.
-        for (int rounding = SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore ? 0 : 1; rounding >= 0 && (exact & 1) == 0; rounding--)
-        {
-            foreach (var program in programs) program.SetFloat("_Round", rounding);
-            exact = FilterFusionTest.Run(programs, originals);
-        }
+        int exact = FilterFusionTest.Run(programs, originals, SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore ? 0 : 1);
         for (int i = 0; i < Programs; i++)
             if ((exact & (1 << i)) == 0)
             {
