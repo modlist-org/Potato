@@ -632,8 +632,13 @@ internal sealed class TexturePrefetch
             finally { tjDestroy(handle); }
         }
 
+        // The file may have changed since Probe read its header. Only these bytes count, and Inflate walks the same chunks.
         private bool Standard()
         {
+            if (Count < 45 || Big(Bytes, 0) != unchecked((int)0x89504e47) || Big(Bytes, 4) != 0x0d0a1a0a ||
+                Big(Bytes, 8) != 13 || Big(Bytes, 12) != 0x49484452 || Big(Bytes, 16) != Width || Big(Bytes, 20) != Height ||
+                Bytes[24] != (Deep ? 16 : 8) || Bytes[25] != (Channels == 3 ? 2 : 6) || Bytes[26] != 0 || Bytes[27] != 0 ||
+                Bytes[28] != (Profile >> 7 & 1)) return false;
             int profile = Profile;
             for (int p = 33; p <= Count - 12;)
             {

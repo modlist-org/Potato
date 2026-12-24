@@ -106,7 +106,22 @@ internal sealed partial class VirtualFixture
             }
             finally { batch.Cancel(); Zlib.Available = true; }
         }
-        int same = 0, refused = 0;
+        // Changes the file after its header was read, keeping its length, and decodes what is there now.
+        bool Changed(byte[] file, bool native, Action<byte[]> change)
+        {
+            File.WriteAllBytes(path, file);
+            var image = new TexturePrefetch.Image { Path = path };
+            Check(image.Probe() && image.Cached == null, "PNG header");
+            var now = (byte[])file.Clone();
+            change(now);
+            File.WriteAllBytes(path, now);
+            image.Pixels = Marshal.AllocHGlobal(image.Size);
+            Zlib.Available = native;
+            byte[] buffer = null;
+            try { return image.Decode(ref buffer); }
+            finally { Marshal.FreeHGlobal(image.Pixels); Zlib.Available = true; }
+        }
+        int same = 0, refused = 0, changed = 0;
         try
         {
             foreach (var (w, h) in new[] { (1, 1), (7, 5), (255, 130), (640, 481) })
@@ -155,8 +170,38 @@ internal sealed partial class VirtualFixture
                         Check(managed == null ? native == null : native?.SequenceEqual(managed) == true, "damaged stream verdict");
                     }
             }
+            foreach (var (depth, color) in new[] { (8, 6), (8, 2), (16, 6) })
+            {
+                var file = Png(6, 4, depth, color, Pack(new byte[(6 * (color == 2 ? 3 : 4) * depth / 8 + 1) * 4], CompressionLevel.Optimal), 8192);
+                void Put(byte[] to, int at, int value) { for (int k = 0; k < 4; k++) to[at + k] = (byte)(value >> 24 - 8 * k); }
+                // A header that is valid by itself, checksum included.
+                Action<byte[]> Header(int at, byte value) => b =>
+                {
+                    b[at] = value;
+                    Put(b, 29, (int)~b.Skip(12).Take(17).Aggregate(uint.MaxValue, (c, x) => table[(byte)(c ^ x)] ^ c >> 8));
+                };
+                var changes = new List<Action<byte[]>>
+                {
+                    Header(19, 5), Header(23, 3), Header(24, (byte)(24 - depth)), Header(25, (byte)(8 - color)),
+                    Header(26, 1), Header(27, 1), Header(28, 1), b => b[1] = 0, b => b[12] = 0
+                };
+                foreach (int length in new[] { 0, 12, 14, file.Length - 20, file.Length, int.MaxValue, int.MinValue, -1, -12 })
+                {
+                    changes.Add(b => Put(b, 8, length)); // IHDR
+                    changes.Add(b => Put(b, 33, length == b[36] ? length + 1 : length)); // First IDAT, never its real length
+                    changes.Add(b => Put(b, b.Length - 12, length == 0 ? 1 : length)); // IEND
+                }
+                changes.Add(b => b[b.Length - 8] = (byte)'i'); // No end
+                changes.Add(b => Array.Clear(b, 0, b.Length));
+                foreach (bool native in new[] { false, true })
+                {
+                    Check(Changed(file, native, b => { }), "unchanged PNG refused");
+                    for (int i = 0; i < changes.Count; i++, changed++)
+                        Check(!Changed(file, native, changes[i]), $"changed PNG {depth}/{color} accepted: {i} {native}");
+                }
+            }
         }
         finally { TexturePrefetch.Libraries = libraries; Zlib.Available = true; }
-        Console.WriteLine($"System libz PNG: {same} images identical to the managed path, {refused} damaged files refused PASS");
+        Console.WriteLine($"System libz PNG: {same} images identical to the managed path, {refused} damaged and {changed} changed files refused PASS");
     }
 }
