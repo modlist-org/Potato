@@ -49,7 +49,7 @@ Playback runs in real time. Each shot is the first finished frame at or after it
 
 Each capture writes two files beside `request.txt`. An existing label is refused.
 
-- `LABEL.log`: milliseconds since the probe started, then the event: menu, editor, chart and song loading, `ready`, `playing`, the display and system settings, active mods, frame summary and `RESULT PASS` or `RESULT FAIL reason`. The same lines appear in the player log with the prefix `ChartProbe`.
+- `LABEL.log`: milliseconds since the probe started, then the event: menu, editor, chart and song loading, `ready`, `starting` (what playback is waiting for), `playing`, the display and system settings, active mods, frame summary and `RESULT PASS` or `RESULT FAIL reason`. The same lines appear in the player log with the prefix `ChartProbe`.
 - `LABEL.tsv`: one row for each frame, taken at the end of the frame.
 
 | Column | Meaning |

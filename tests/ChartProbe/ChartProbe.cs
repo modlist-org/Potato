@@ -302,7 +302,8 @@ internal sealed class ProbeRunner : MonoBehaviour
             Log(F($"song loaded ms={Ms(Clock.GetTimestamp() - open):F3} length={clip.length:F3} state={clip.loadState}"));
         }
         yield return new WaitForSecondsRealtime((float)request.Settle);
-        if (editor.notificationPopupContainer.activeSelf) Log("warning: an editor message is open and may cover the chart");
+        if (editor.notificationPopupContainer.activeSelf) 
+            Log("warning: an editor message is open and may cover the chart: " + editor.notificationPopupContent.text.Replace('\n', ' '));
         Log("ready");
     }
 
@@ -324,9 +325,24 @@ internal sealed class ProbeRunner : MonoBehaviour
         editor.Play();
         Log(F($"play call ms={Ms(Clock.GetTimestamp() - call):F3}"));
         Check(!GCS.editorQuickPitchedPlaying, "Ctrl or Command was held, so playback speed changed");
-        while (!editor.playMode || !conductor.hasSongStarted || c.currentState != States.PlayerControl)
+        string shown = null;
+        double next = 0;
+        while (true)
         {
-            Check(Ms(Clock.GetTimestamp() - call) < 120000, "playback timeout in state " + c.currentState);
+            // Look the objects up again in case Play replaced them.
+            c = ADOBase.controller;
+            conductor = ADOBase.conductor;
+            bool ready = c && conductor && editor.playMode && conductor.hasSongStarted && State(c) == States.PlayerControl;
+            string status = Status(editor, c, conductor);
+            double waited = Ms(Clock.GetTimestamp() - call);
+            if (status != shown || waited >= next)
+            {
+                Log(F($"starting {status} song={(conductor ? conductor.songposition_minusi : double.NaN):F3} audio-time={(conductor && conductor.song ? conductor.song.time : float.NaN):F3}"));
+                shown = status;
+                next = waited + 10000;
+            }
+            if (ready) break;
+            Check(waited < 120000, "playback timeout: " + status);
             yield return null;
         }
         Log(F($"playing ms={Ms(Clock.GetTimestamp() - call):F3} song={conductor.songposition_minusi:F6}"));
@@ -386,10 +402,19 @@ internal sealed class ProbeRunner : MonoBehaviour
         return song;
     }
 
+    // The editor leaves scrController disabled, so its currentState field stays stale. The state machine is live.
+    // Before the first state is set, reading it throws.
+    static States State(scrController c) => c.stateMachine.GetState() is States state ? state : States.None;
+
+    static string Status(scnEditor editor, scrController c, scrConductor conductor) =>
+        (c ? $"state={State(c)} cached-state={c.currentState} controller-enabled={c.isActiveAndEnabled} paused={c.paused}" : "controller=missing") +
+        (conductor ? $" song-started={conductor.hasSongStarted} conductor-enabled={conductor.isActiveAndEnabled} audio-playing={conductor.song && conductor.song.isPlaying}" : " conductor=missing") +
+        $" play-mode={c && editor.playMode} editing={editor.inStrictlyEditingMode} focused={Application.isFocused}";
+
     static void Playing(scrController c)
     {
         Check(!c.paused, "playback was paused");
-        Check(c.currentState == States.PlayerControl, "playback left the chart early in state " + c.currentState);
+        Check(State(c) == States.PlayerControl, "playback left the chart early in state " + State(c));
         Check(RDC.auto, "autoplay was turned off");
     }
 

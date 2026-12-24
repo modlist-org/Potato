@@ -82,7 +82,7 @@ verify)
         [[ -f $log ]] || continue
         found=1
         echo "== $(basename "$log" .log)"
-        grep -E ' (chart loaded|song loaded|setup|mods|sample|shot|frames|warning|RESULT)' "$log" || true
+        grep -E ' (chart loaded|song loaded|starting|setup|mods|sample|shot|frames|warning|RESULT)' "$log" || true
         if ! grep -q ' RESULT PASS$' "$log" || [[ ! -s ${log%.log}.tsv ]]; then echo "INCOMPLETE"; bad=1; fi
     done
     [[ $found = 1 ]] || { echo "No captures yet"; bad=1; }
