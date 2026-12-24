@@ -827,7 +827,9 @@ internal static partial class DecoBatch
             tint.a *= s.Opacity;
             // shortcut: ordinary rows keep the float colour that the decogpu45 reference meshes use, up to 3/255 off
             // SpriteRenderer at fractional opacity. Round every row once that reference uses colors32.
-            return s.Blend == DecorationBlendMode.None && s.Mask == MaskingType.None ? tint : (Color)(Color32)tint;
+            if (s.Blend != DecorationBlendMode.None || s.Mask != MaskingType.None) return (Color32)tint;
+            // The bytes also clamp. An opacity of 4000% would otherwise turn a soft edge solid.
+            return new Color(Mathf.Clamp01(tint.r), Mathf.Clamp01(tint.g), Mathf.Clamp01(tint.b), Mathf.Clamp01(tint.a));
         }
 
         private static void Corners(bool legacy, Shape shape, out Vector2 a, out Vector2 b, out Vector2 c, out Vector2 d)

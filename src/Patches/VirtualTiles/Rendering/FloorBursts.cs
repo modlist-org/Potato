@@ -161,7 +161,7 @@ internal sealed partial class VirtualFloorRenderer
             light = Box(top.Mesh.Bounds, glow, out glowCenter, out glowExtent) &&
                 tree.Frustum.Project(new Bounds(glowCenter, 2 * glowExtent), out _);
         }
-        var color = new Color(1, 1, 1, pose.Opacity * pose.Glow * .8f);
+        var color = LightColor(pose.Opacity, pose.Glow);
         if (top.Mesh != null)
         {
             bool seen = lights.TryGetValue(id, out var state);

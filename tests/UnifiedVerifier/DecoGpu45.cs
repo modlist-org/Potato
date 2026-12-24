@@ -18,6 +18,7 @@ internal sealed partial class VirtualFixture
         {
             Corners45();
             Cull45();
+            Tint45();
             Records45();
             Guard45();
             Uniforms45();
@@ -27,7 +28,7 @@ internal sealed partial class VirtualFixture
             DecoBatch.Clear();
             typeof(Main).GetProperty("Context").SetValue(null, context);
         }
-        Console.WriteLine("4.5 cached corners, locked culling, fixed slots, module lookup and glow uniforms PASS");
+        Console.WriteLine("4.5 cached corners, locked culling, sprite tint range, fixed slots, module lookup and glow uniforms PASS");
     }
 
     private static DecoState Row45(System.Random r, int i)
@@ -114,6 +115,34 @@ internal sealed partial class VirtualFixture
         }
         Check(drawn > 1000 && pruned > 10000, $"locked cull coverage {drawn}/{pruned}");
         DecoBatch.Clear();
+    }
+
+    private delegate Color Tint(in DecoState s);
+
+    // SpriteRenderer clamps its colour when it packs the bytes. TUF 2247 sets a vignette to 4000% opacity.
+    private static void Tint45()
+    {
+        var convert = AccessTools.MethodDelegate<Tint>(AccessTools.DeclaredMethod(AccessTools.Inner(typeof(DecoBatch), "View"), "Tint"));
+        var r = new System.Random(2247);
+        for (int i = 0; i < 4000; i++)
+        {
+            var s = Row45(r, i);
+            s.Blend = i % 3 == 0 ? DecorationBlendMode.Screen : DecorationBlendMode.None;
+            s.Mask = i % 5 == 0 ? MaskingType.VisibleInsideMask : MaskingType.None;
+            bool wide = i % 4 < 2;
+            s.Color = wide ? new Color(Next45(r, -1, 2), Next45(r, -1, 2), Next45(r, -1, 2), Next45(r, 0, 2)) :
+                new Color(Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1));
+            s.Opacity = wide ? Next45(r, 0, 40) : Next45(r, 0, 1);
+            var tint = convert(s);
+            // Stock hands the colour and opacity of a modern row to its material as they are.
+            if (!s.Legacy) { Check(tint.Equals(s.Color), "modern tint " + i); continue; }
+            var stock = s.Color;
+            stock.a *= s.Opacity;
+            Check(((Color32)tint).Equals((Color32)stock) && tint.r is >= 0 and <= 1 && tint.g is >= 0 and <= 1 &&
+                tint.b is >= 0 and <= 1 && tint.a is >= 0 and <= 1, "sprite tint range " + i);
+            if (!wide && s.Blend == DecorationBlendMode.None && s.Mask == MaskingType.None)
+                Check(tint.Equals(stock), "ordinary tint " + i);
+        }
     }
 
     private struct Model45
