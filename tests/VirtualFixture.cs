@@ -16,6 +16,14 @@ internal sealed partial class VirtualFixture : IVirtualSink
         Environment.GetEnvironmentVariable("HOME"), "Documents/Seedbean - Won't You Make a Song with Me (Final_Fix)",
         "Won't you make a chart with me_MYC.adofai");
 
+    // Leaves checks out only when the fixture is set to none. A missing file still fails.
+    internal static bool Without(string fixture, string checks)
+    {
+        if (Environment.GetEnvironmentVariable(fixture) != "none") return false;
+        Console.WriteLine($"NOT RUN ({fixture}=none): {checks}");
+        return true;
+    }
+
     private int emitted;
     static bool Enabled(ref bool __result) { __result = true; return false; }
     static bool Localize(string __0, ref string __result) { __result = __0; return false; }

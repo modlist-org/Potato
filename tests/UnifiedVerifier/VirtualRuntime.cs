@@ -317,14 +317,18 @@ static partial class Program
                 Run(chart, 50000, false, uri);
                 Run(chart, 50000, true, uri.Replace("file://", "file:"));
                 Run(chart, -1, true, "");
-                var seed = VirtualFixture.SeedbeanPath;
-                Run(seed, 6770913, dialog: true, input: new Uri(seed).AbsoluteUri.Replace("'", "%27"));
+                bool seedbean = !VirtualFixture.Without("SeedbeanChart", "Seedbean dialog");
+                if (seedbean)
+                {
+                    var seed = VirtualFixture.SeedbeanPath;
+                    Run(seed, 6770913, dialog: true, input: new Uri(seed).AbsoluteUri.Replace("'", "%27"));
+                }
                 h.Patch(open, postfix: Hook(nameof(Replace)));
                 Run(chart, 50000);
                 Console.WriteLine("3.1.1 foreign prefixes, postfixes, transpilers, iterator replacement and standalone load PASS");
                 File.WriteAllText(chart, "{\"angleData\":[1e-]}");
                 Run(chart, -1);
-                Console.WriteLine("#13 OpenLevelCo + Quartz: 12 boundaries, Seedbean dialog, file:/, file:///, cancel, fault, observer + iterator PASS");
+                Console.WriteLine($"#13 OpenLevelCo + Quartz: 12 boundaries, {(seedbean ? "Seedbean dialog, " : "")}file:/, file:///, cancel, fault, observer + iterator PASS");
             }
             finally
             {

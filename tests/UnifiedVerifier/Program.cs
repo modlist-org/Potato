@@ -99,8 +99,11 @@ static partial class Program
         Require(Verify(ctx) > count, "Missing opt-in patches");
         Coexist(ctx, true);
         Coexist(ctx, false);
-        CheckQuartz(ctx, false);
-        CheckQuartz(ctx, true);
+        if (!VirtualFixture.Without("QuartzFixture", "Quartz before and after Potato, installed companion mods, OpenLevelCo with virtual tiles on"))
+        {
+            CheckQuartz(ctx, false);
+            CheckQuartz(ctx, true);
+        }
         settings.VirtualTileMode = VirtualTileMode.Off;
         Apply(ctx, false);
         Require(registry.Applied.SequenceEqual(registry.Modules.Take(24)) && registry.Failures.Count == 0 &&

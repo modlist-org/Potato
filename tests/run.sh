@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Runs the managed checks against the installed game on Linux or macOS. Needs a Release build, dotnet, mono and python3.
+# A missing private fixture fails the run. To leave its checks out, ask by name:
+#   SeedbeanChart=none   the Seedbean chart
+#   QuartzFixture=none   every Quartz build, and the companion mods loaded beside it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 steam="$HOME/.local/share/Steam"
@@ -20,7 +23,7 @@ export QuartzFixture GameDir="$game"
 release=$(mktemp -d "$PWD/obj/tests.XXXXXXXX")
 trap 'rm -rf -- "$release"' EXIT
 cp bin/Release/netstandard2.1/Potato.dll "$release/"
-if [[ -n ${SeedbeanChart:-} ]]; then
+if [[ -n ${SeedbeanChart:-} && $SeedbeanChart != none ]]; then
     # Preserve spaces and apostrophes for the file-URI tests.
     cp -- "$SeedbeanChart" "$release/"
     export SeedbeanChart="$release/${SeedbeanChart##*/}"
@@ -62,6 +65,10 @@ for suite in "${@:-UnifiedVerifier}"; do
             # Unity Mono retains intermediate precision in the planet angle calculations.
             mono --optimize=-float32 "$release/$suite.exe" sync44
         fi
+        for fixture in SeedbeanChart QuartzFixture; do
+            [[ ${!fixture:-} != none ]] || echo "INCOMPLETE: ran without the $fixture checks"
+        done
+        [[ $QuartzFixture != none ]] || continue
         other=${QuartzFixture12:-"$game/Mods/Quartz/Runtime/versions/3.0.8-alpha-12/QuartzUmm.dll"}
         [[ $QuartzFixture != *alpha-12* ]] || other="${other/alpha-12/alpha-11}"
         # The updater retains only two versions. Use the pinned release when alpha-12 has rotated out.
