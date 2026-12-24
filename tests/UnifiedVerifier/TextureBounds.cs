@@ -51,6 +51,7 @@ internal static class TextureBounds
             Replace(typeof(TexturePrefetch), "Upload", nameof(Upload));
             Bounded();
             Roomy();
+            Ordinary();
         }
         finally { harmony.UnpatchAll(harmony.Id); }
         Console.WriteLine("Texture read-ahead bounds PASS");
@@ -108,6 +109,24 @@ internal static class TextureBounds
         frame += 2;
         Pump(batch, images, 1, 3);
         Memory(batch, 68, 60);
+    }
+
+    // The limit starts with the first image that charts were not read ahead for before, also where no more are taken.
+    private static void Ordinary()
+    {
+        foreach (int most in new[] { 2048, 8192 })
+        {
+            var batch = new TexturePrefetch();
+            Set(batch, "bound", 120L);
+            Set(batch, "most", most);
+            for (int i = 0; i < 2048; i++) batch.Enqueue(i.ToString());
+            batch.Enqueue("0");
+            Require(Get<long>(batch, "limit") == Unlimited, "ordinary chart limited");
+            batch.Enqueue("2048");
+            Require(Get<long>(batch, "limit") == 120, "large chart not limited");
+            for (int i = 2049; i < 9000; i++) batch.Enqueue(i.ToString());
+            Require(Get<int>(batch, "queued") == most, "image count");
+        }
     }
 
     private static (TexturePrefetch, Image[]) Batch(long budget, long limit, params int[] sizes)

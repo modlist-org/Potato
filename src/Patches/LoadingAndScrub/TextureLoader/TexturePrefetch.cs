@@ -48,7 +48,10 @@ internal sealed class TexturePrefetch
     private Texture2D uploaded;
     private int maxSide;
     // Files named so far, and the most this system reads ahead.
-    private int queued, most = 2048;
+    private int queued, most = Ordinary;
+    // Charts naming no more images than this are read ahead in full. Only above it does the bound become the limit.
+    private const int Ordinary = 2048;
+    private long bound = long.MaxValue;
     // Tests decode without a player, into plain memory.
     private bool direct, stopped;
     private int workers, probing, active;
@@ -73,8 +76,8 @@ internal sealed class TexturePrefetch
         {
             direct = true, maxSide = SystemInfo.maxTextureSize,
             budget = Math.Clamp(memory / 8, 384L << 20, 768L << 20),
-            limit = Math.Clamp(Math.Min(memory / (large ? 4 : 8), graphics / 2), 512L << 20, 8L << 30),
-            most = large ? 8192 : 2048
+            bound = Math.Clamp(Math.Min(memory / (large ? 4 : 8), graphics / 2), 512L << 20, 8L << 30),
+            most = large ? 8192 : Ordinary
         };
         string directory = Path.GetDirectoryName(chart);
         // Speculation is restricted to plain local names. A miss only costs a stock decode.
@@ -112,7 +115,6 @@ internal sealed class TexturePrefetch
         Array.Sort(ordered, (a, b) => a.Value.CompareTo(b.Value));
         foreach (var pair in ordered)
         {
-            if (batch.queued >= batch.most) break;
             batch.Enqueue(Path.Combine(directory, pair.Key));
         }
         batch.Run();
@@ -145,7 +147,7 @@ internal sealed class TexturePrefetch
         var batch = current;
         if (batch == null) return;
         string directory = Path.GetDirectoryName(chart);
-        for (int i = 0; i < floors.SourceCount && batch.queued < batch.most; i++)
+        for (int i = 0; i < floors.SourceCount && (batch.queued < batch.most || batch.limit != batch.bound); i++)
         {
             var e = floors.Materialize(i);
             if (e.eventType != LevelEventType.MoveDecorations ||
@@ -163,6 +165,8 @@ internal sealed class TexturePrefetch
     internal void Enqueue(string path)
     {
         if (images.ContainsKey(path)) return;
+        if (queued >= Ordinary) limit = bound;
+        if (queued >= most) return;
         var image = new Image { Path = path, Owner = this, Order = queued++ };
         images.Add(path, image);
         lock (work)
