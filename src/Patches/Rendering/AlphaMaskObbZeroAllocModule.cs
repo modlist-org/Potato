@@ -167,7 +167,7 @@ public sealed class AlphaMaskObbZeroAllocModule : IPotatoModule
     private static bool Touched(Vector2 obj1Pos, Vector2 obj1Size, float obj1Rot,
         Vector2 obj2Pos, Vector2 obj2Size, float obj2Rot, ref bool __result)
     {
-        if (!ADOBase.isScnGame || ADOBase.isLevelEditor) return true;
+        if (!RenderGuard.Playing) return true;
         __result = FastObbCollision.CheckTouched(obj1Pos, obj1Size, obj1Rot, obj2Pos, obj2Size, obj2Rot);
         PotatoStats.MaskArrayAllocsAvoided += 3;
         return false;
@@ -191,7 +191,7 @@ public sealed class AlphaMaskObbZeroAllocModule : IPotatoModule
     private static bool Composite(scrVisualDecoration obj, Vector3 objSize, RenderTexture pre,
         RenderTexture rt, bool visibleOutsideMask)
     {
-        if (!ADOBase.isScnGame || ADOBase.isLevelEditor) return true;
+        if (!RenderGuard.Playing) return true;
         var active = RenderTexture.active;
         RenderTexture first = null, second = null;
         try

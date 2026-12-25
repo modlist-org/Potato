@@ -18,6 +18,9 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings settings) => settings.DecorationRuntimeFastPath;
     private static bool Gameplay => ADOBase.isScnGame && !ADOBase.isLevelEditor;
+    private static readonly AccessTools.FieldRef<scrVisualDecoration, bool> meshEnabled =
+        AccessTools.FieldRefAccess<scrVisualDecoration, bool>("meshRendererEnabled");
+    private static bool shaderSafe;
 
     private static readonly List<int> detectors = new();
     private static readonly Dictionary<scrVisualDecoration, ImageState> images = new();
@@ -79,6 +82,13 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         appearanceSafe = Owned("SetDepth") &&
             RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(PlanetRenderer), "appearanceRenderers"));
         tilingSafe = RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecorationManager), "UpdateDecorationTilingLateUpdate"));
+        shaderSafe = RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "UpdateShader")) &&
+            RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "GetVisible"));
+        positionSafe = true;
+        foreach (string name in new[] { "LogicUpdate", "UpdatePosition", "SetRotation", "SetScale" })
+            positionSafe &= RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecoration), name));
+        positionSafe &= Owned("SetScale") && RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrParticleDecoration), "SetScale")) &&
+            RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrParallax), "SetTrans"));
         if (!polygonSafe) polygons = new();
         if (!appearanceSafe) appearances = new();
     }
@@ -100,6 +110,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         backgroundSprite = null;
         Array.Clear(loops, 0, loops.Length);
         indexedCount = -1;
+        cursor = -1;
+        applied = Array.Empty<Applied>();
         classified = allowStatic = false;
         detectors.Clear();
         images.Clear();
@@ -194,7 +206,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     private static void SetPolygon(PolygonCollider2D target, Vector2[] points, scrObjectDecoration owner,
         FloorMesh floor, FloorMesh.MeshCache entry)
     {
-        if (!polygonSafe || !Gameplay || !target || target.enabled || points == null || !floor || !entry.mesh ||
+        if (!polygonSafe || !RenderGuard.Playing || !target || target.enabled || points == null || !floor || !entry.mesh ||
             owner.GetType() != typeof(scrObjectDecoration) || !target.transform.IsChildOf(owner.transform))
         {
             InvalidatePolygon(owner);
@@ -247,7 +259,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static Renderer[] ResolveAppearance(PlanetRenderer p)
     {
-        if (!appearanceSafe || !Gameplay || !p || !p.sprite || !p.coreParticles || !p.tailParticles || !p.sparks)
+        if (!appearanceSafe || !RenderGuard.Playing || !p || !p.sprite || !p.coreParticles || !p.tailParticles || !p.sparks)
             return p.appearanceRenderers;
         var state = appearances.GetOrCreateValue(p);
         if (SameAppearance(p, state.sprite, state.core, state.tail, state.sparks, state.renderers) &&
@@ -550,7 +562,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static bool UpdateDetectors(scrDecorationManager __instance)
     {
-        if (!Gameplay) return true;
+        if (!RenderGuard.Playing) return true;
         var all = __instance.allDecorations;
         if (owner != __instance || indexedCount != all.Count)
         {
@@ -619,10 +631,18 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         }
     }
 
-    private static void CameraChanged()
+    private static void CameraChanged(scrDecorationManager __instance)
     {
-        bool gameplay = Gameplay && !ADOBase.isInternalLevel && !ADOBase.customLevel.isLoading;
-        legacy = gameplay && ADOBase.controller.disableV15Features &&
+        bool gameplay = RenderGuard.Playing && !ADOBase.isInternalLevel && !ADOBase.customLevel.isLoading;
+        // Stock rewrites every row while the editor is paused, so an edit is never compared with old input.
+        cursor = gameplay ? 0 : -1;
+        if (!gameplay) applied = Array.Empty<Applied>();
+        else
+        {
+            if (applied.Length != __instance.allDecorations.Count) applied = new Applied[__instance.allDecorations.Count];
+            cameraPosition = ADOBase.controller.camy.transform.position;
+        }
+        legacy = gameplay && Gameplay && ADOBase.controller.disableV15Features &&
             string.IsNullOrEmpty(ADOBase.customLevel.levelData.miscSettings.GetString("customClass"));
         if (!legacy) RestoreLegacy();
         allowStatic = gameplay && !ADOBase.controller.disableV15Features;
@@ -630,6 +650,12 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         {
             StaticRenderBatchModule.RestoreAll();
             images.Clear();
+            // The editor can change the events before the next playtest.
+            if (ADOBase.isLevelEditor && classified)
+            {
+                classified = false;
+                movingTags.Clear();
+            }
             return;
         }
         if (!classified)
@@ -799,7 +825,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         if (!allowStatic || disable || decoration is not scrVisualDecoration image)
         {
             Dirty(decoration);
-            decoration.LogicUpdate(disable);
+            UpdateRow(decoration, disable);
             return;
         }
         if (Clean(image))
@@ -807,6 +833,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             PotatoStats.StaticDecoUpdatesSkipped++;
             return;
         }
+        // Stock clears the mask texture of a hidden image every frame. It draws that texture again before showing it.
+        if (shaderSafe && !image.useHitbox && !meshEnabled(image) && !image.GetVisible() && !image.spriteRenderer.enabled) return;
         Dirty(image);
         image.LogicUpdate(false);
         // A culled renderer can return before uploading its uniforms. Never mark that pass clean.
@@ -816,6 +844,72 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         foreach (var tag in image.tags)
             if (movingTags.Contains(tag)) return;
         images[image] = new ImageState(image);
+    }
+
+    // What stock last applied to a native row's transforms. Only the row's own setters write those, and they store their input here too.
+    private struct Applied
+    {
+        private scrDecoration row;
+        private scrParallax parallax;
+        private Vector2 position, scale, offset, multiplier, size, texture;
+        private Vector3 camera;
+        private float angle, start;
+
+        internal Applied(scrDecoration d, Vector3 camera)
+        {
+            row = d;
+            parallax = d.parallax;
+            position = d.pivotPosVec;
+            scale = d.scaleVec;
+            offset = d.parallaxOffset;
+            multiplier = parallax.multiplier;
+            size = d.trueScaleMultiplier;
+            texture = d.textureScaleMultiplier;
+            angle = d.rotAngle;
+            start = d.startRot;
+            this.camera = camera;
+        }
+
+        internal readonly bool Matches(scrDecoration d) => ReferenceEquals(row, d) && ReferenceEquals(parallax, d.parallax) &&
+            position.Equals(d.pivotPosVec) && scale.Equals(d.scaleVec) && offset.Equals(d.parallaxOffset) &&
+            multiplier.Equals(parallax.multiplier) && size.Equals(d.trueScaleMultiplier) &&
+            texture.Equals(d.textureScaleMultiplier) && angle == d.rotAngle && start == d.startRot;
+
+        // The rotation, scale and collider are still in place, so at most the parallax follows the camera.
+        internal void Follow(Vector3 next)
+        {
+            if (camera.Equals(next) || multiplier.Equals(Vector2.zero)) return;
+            camera = next;
+            parallax.SetTrans();
+        }
+    }
+    private static Applied[] applied = Array.Empty<Applied>();
+    private static int cursor = -1;
+    private static bool positionSafe;
+    private static Vector3 cameraPosition;
+
+    // LogicUpdate without the writes that would repeat the last frame. The manager visits the rows in list order.
+    private static void UpdateRow(scrDecoration d, bool disable)
+    {
+        int slot = cursor < 0 ? -1 : cursor++;
+        if ((uint)slot >= (uint)applied.Length || !positionSafe || d.useHitbox || d.stickToFloor || d.lockRotation || d.lockScale ||
+            d.followPlanet is not null || !d.parallax || d.parallax.clampToScreen || d.parallax.dontAlterX || d.parallax.dontAlterY)
+        {
+            d.LogicUpdate(disable);
+            return;
+        }
+        if (d.GetVisible())
+        {
+            ref var last = ref applied[slot];
+            if (last.Matches(d)) last.Follow(cameraPosition);
+            else
+            {
+                d.UpdatePosition();
+                last = new Applied(d, cameraPosition);
+            }
+        }
+        // Without its mesh, a legacy image has nothing left to switch off.
+        if (!disable || !shaderSafe || d is not scrVisualDecoration image || meshEnabled(image)) d.UpdateShader(disable);
     }
 
     internal static bool Empty(float alpha, Vector2 scale) => alpha == 0 || scale.x == 0 || scale.y == 0;
@@ -830,7 +924,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static bool Shader(scrVisualDecoration __instance, bool disable)
     {
-        if (!disable && Gameplay && Clean(__instance)) return false;
+        if (!disable && RenderGuard.Playing && Clean(__instance)) return false;
         Dirty(__instance);
         return true;
     }
@@ -856,7 +950,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static bool Renderer(scrParticleDecoration __instance, ref ParticleSystemRenderer __result)
     {
-        if (!Gameplay || __instance.isPreview) return true;
+        if (!RenderGuard.Playing || __instance.isPreview) return true;
         var ps = __instance.particleSystem;
         if (!particleRenderers.TryGetValue(ps, out __result) || !__result)
             particleRenderers[ps] = __result = ps.GetComponent<ParticleSystemRenderer>();
@@ -882,7 +976,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static bool Particle(scrParticleDecoration __instance)
     {
-        if (!Gameplay || __instance.isPreview) return true;
+        if (!RenderGuard.Playing || __instance.isPreview) return true;
+        if (ADOBase.isLevelEditor && __instance.gizmo && __instance.gizmo.activeSelf) __instance.gizmo.SetActive(false);
         var ps = __instance.particleSystem;
         if (__instance.atStart)
         {

@@ -13,7 +13,7 @@ namespace Potato;
 internal static class CacheWriter
 {
     // Smaller files decode about as fast as a cache file opens.
-    private const int Smallest = 256 << 10;
+    internal const int Smallest = 256 << 10;
     private const long Budget = 512L << 20;
     // One queue per load, the latest last. None is empty.
     private static readonly List<Queue<TexturePrefetch.Image>> queue = new();
@@ -26,7 +26,7 @@ internal static class CacheWriter
         if (!TextureCache.Enabled || image.Size < Smallest) return;
         lock (queue)
             Enqueue(new TexturePrefetch.Image { Path = image.Path, Length = image.Length, Time = image.Time,
-                Width = image.Width, Height = image.Height, Profile = image.Profile, Format = image.Format });
+                Width = image.Width, Height = image.Height, Profile = image.Profile, Format = image.Format, Source = image.Source, Packed = image.Packed });
     }
 
     // Only the player can decode this one. Copy its result before the upload releases it.
@@ -112,7 +112,7 @@ internal static class CacheWriter
                 else
                 {
                     image.Pixels = Marshal.AllocHGlobal(size);
-                    if (!image.Decode(ref buffer)) continue;
+                    if (!image.Fill(ref buffer)) continue;
                 }
                 if (!TextureCache.Write(image.Load, image.Path, image.Length, image.Time, image.Width, image.Height, image.Format,
                     image.Pixels, size)) Drop(image.Load);

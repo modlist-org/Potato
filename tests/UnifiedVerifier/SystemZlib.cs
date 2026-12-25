@@ -17,6 +17,7 @@ internal sealed partial class VirtualFixture
         {
             TexturePrefetch.Libraries = false;
             DeepPng70(dir);
+            PalettePng(dir);
             SystemZlib(dir);
         }
         finally { Directory.Delete(dir, true); }

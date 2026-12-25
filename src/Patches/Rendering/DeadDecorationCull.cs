@@ -8,8 +8,13 @@ namespace Potato;
 // Both stock shaders output premultiplied color with One OneMinusSrcAlpha, so these draws never change a pixel.
 internal static class DeadDecorationCull
 {
-    // Holds only the flags set here. A renderer already forced off belongs to another system.
-    private static readonly List<scrVisualDecoration> hidden = new();
+    // Rows hidden here, by list index. A renderer already forced off belongs to another system.
+    private struct Hidden
+    {
+        internal scrVisualDecoration Image;
+        internal bool Clear;
+    }
+    private static Hidden[] hidden = Array.Empty<Hidden>();
     private static readonly Dictionary<Shader, bool> premultiplied = new();
     private static bool failed;
 
@@ -19,24 +24,28 @@ internal static class DeadDecorationCull
         try
         {
             if (!Ready(manager)) { Restore(); return; }
-            for (int i = hidden.Count - 1; i >= 0; i--)
-            {
-                var image = hidden[i];
-                if (image && Dead(image)) continue;
-                Show(image);
-                hidden[i] = hidden[hidden.Count - 1];
-                hidden.RemoveAt(hidden.Count - 1);
-            }
             var all = manager.allDecorations;
-            if (hidden.Capacity < all.Count) hidden.Capacity = all.Count;
-            for (int i = 0; i < all.Count; i++)
+            if (hidden.Length != all.Count)
             {
+                Restore();
+                hidden = new Hidden[all.Count];
+            }
+            for (int i = 0; i < hidden.Length; i++)
+            {
+                var image = all[i] as scrVisualDecoration;
+                ref var old = ref hidden[i];
+                if (old.Image is not null)
+                {
+                    if (ReferenceEquals(old.Image, image) && image && (Still(image, old.Clear) || Dead(image, out old.Clear))) continue;
+                    Show(old.Image);
+                    old = default;
+                }
                 // Managed fields rule out most rows before any native read.
-                if (all[i] is not scrVisualDecoration image || image.GetAlpha() != 0f && image.scaleVec.x != 0f &&
+                if (image is null || image.GetAlpha() != 0f && image.scaleVec.x != 0f &&
                     image.scaleVec.y != 0f && !image.stickToFloor || !image) continue;
                 var renderer = image.spriteRenderer;
-                if (renderer.forceRenderingOff || !Dead(image)) continue;
-                hidden.Add(image);
+                if (renderer.forceRenderingOff || !Dead(image, out bool clear)) continue;
+                old = new Hidden { Image = image, Clear = clear };
                 renderer.forceRenderingOff = true;
             }
         }
@@ -59,12 +68,17 @@ internal static class DeadDecorationCull
             ReferenceEquals(c.decorationManager, manager) && c.camy && !c.camy.enableCustomFPS;
     }
 
-    private static bool Dead(scrVisualDecoration image)
+    private static bool Dead(scrVisualDecoration image, out bool clear)
     {
+        clear = image.spriteRenderer.color.a == 0f && Premultiplied(image.spriteRenderer.sharedMaterial);
+        if (clear) return true;
         var scale = image.pivotTrans.localScale;
-        return scale.x == 0f || scale.y == 0f ||
-            image.spriteRenderer.color.a == 0f && Premultiplied(image.spriteRenderer.sharedMaterial);
+        return scale.x == 0f || scale.y == 0f;
     }
+
+    // The setters store the values they give Unity, and the shader is only chosen at setup.
+    private static bool Still(scrVisualDecoration image, bool clear) => clear && image.GetAlpha() == 0f ||
+        !image.stickToFloor && (image.scaleVec.x == 0f || image.scaleVec.y == 0f);
 
     private static bool Premultiplied(Material material)
     {
@@ -83,8 +97,8 @@ internal static class DeadDecorationCull
 
     internal static void Restore()
     {
-        foreach (var image in hidden) Show(image);
-        hidden.Clear();
+        foreach (var row in hidden) Show(row.Image);
+        hidden = Array.Empty<Hidden>();
     }
 
     internal static void Reset()

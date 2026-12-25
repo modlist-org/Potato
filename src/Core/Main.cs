@@ -123,8 +123,10 @@ public static class Main
         }
         else TelemetryOverlay.Clear();
         var c = controller();
-        if (!Settings.RecordHitchTiles || !Application.isFocused || !Playing || !c.isActiveAndEnabled ||
-            c.paused || AudioListener.pause || !ADOBase.conductor.song || !ADOBase.conductor.song.isPlaying)
+        // Editor Play leaves the controller disabled, so currentState stays stale. The state machine is live.
+        if (!Settings.RecordHitchTiles || !Application.isFocused || !c || c.stateMachine?.GetState() is not States.PlayerControl ||
+            c.paused || AudioListener.pause || !ADOBase.conductor || !ADOBase.conductor.hasSongStarted ||
+            !ADOBase.conductor.song || !ADOBase.conductor.song.isPlaying)
         {
             PotatoStats.BreakInterval();
             return;
@@ -178,6 +180,10 @@ public static class Main
             s.VfxScrubCompaction = s.MultiPlanetSeekIndex = s.DecorationBuildQuadFix = s.PrepVfxAndEventsFast =
                 s.FastJsonAndDecode = s.EditorSnapshotAndBatch = s.CachePropertyEnums = s.PoolChartKeys =
                 s.GuardBrokenSprites = s.ReleaseClosedEditor = on;
+        bool enabled = GUI.enabled;
+        GUI.enabled = enabled && s.FastJsonAndDecode;
+        s.CompressTextures = GUILayout.Toggle(s.CompressTextures, "    Compress chart images (BC3) — Uses less video memory, slightly lossy. Applies when a level is opened.");
+        GUI.enabled = enabled;
 
         GUILayout.BeginHorizontal();
         if (Toggle("Gameplay & Audio Optimization", out on, stackalloc[] { s.VolumeTrackZeroAlloc, s.HoldRendererDirtyCache,
@@ -185,7 +191,6 @@ public static class Main
             s.PreloadBuiltInSounds, s.SkipIdleBeatListeners }))
             s.VolumeTrackZeroAlloc = s.HoldRendererDirtyCache = s.DOTweenBatchAndHudHandles = s.BeatAndFloorFastPath =
                 s.InputAndPlayerZeroAlloc = s.AudioAndHitsoundOpt = s.PreloadBuiltInSounds = s.SkipIdleBeatListeners = on;
-        bool enabled = GUI.enabled;
         GUI.enabled = enabled && s.AudioAndHitsoundOpt;
         s.UseHitsoundPremixer = GUILayout.Toggle(s.UseHitsoundPremixer, "Hitsound Premixer");
         PotatoHitsoundPremixer.PremixerEnabled = s.UseHitsoundPremixer;

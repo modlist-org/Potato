@@ -64,10 +64,12 @@ internal sealed partial class VirtualFixture
         // The player's ARGB bytes, read as one little-endian word.
         Check(TexturePrefetch.Swap(0x0c0b0affu) == 0xff0c0b0au, "ARGB order");
         PixelCodec60();
+        BlockCodecCheck();
         Jpeg70(dir);
         EventTables70();
         EventOutlines70();
         DeepPng70(dir);
+        PalettePng(dir);
         SystemZlib(dir);
         Console.WriteLine("4.4 parallel PNG and clean return PASS");
     }

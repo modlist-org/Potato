@@ -373,7 +373,9 @@ internal static class VirtualGameplayStep
             sys.isCW == current.CCW || Cosmetic(chosen).IsActive()) return true;
         if (async) AsyncInputUtils.AdjustAngle(p, __0.Value);
         if (!Due(sys.isCW, chosen.angle, chosen.targetExitAngle)) return true;
-        double until = async ? Math.Min(song, AsyncInputUtils.GetSongPosition(c, AsyncInputManager.targetSongTick)) : song;
+        // Async input runs before the conductor updates the song position, so that still holds the last frame's time.
+        // Native rereads the event clock before every hit. Capping at the song would leave each hit native.
+        double until = async ? AsyncInputUtils.GetSongPosition(c, AsyncInputManager.targetSongTick) : song;
         if (async && !Store.RunDue(shortest, current.Id, exit, origin, until, crotchet)) return true;
         double rate = 60.0 / c.bpm / crotchet;
         int landing = Math.Min(PortalId, Store.FindLanding(current.Id, until, origin, rate, exit, crotchet));
@@ -392,7 +394,7 @@ internal static class VirtualGameplayStep
         }
         int end = landing - 1;
         double last = Tail(Store, end, out var floor, out double snapped, out double target);
-        double angle = snapped + (song - last) / crotchet * Pi * floor.Speed * (floor.CCW ? -1 : 1);
+        double angle = snapped + (Math.Max(song, until) - last) / crotchet * Pi * floor.Speed * (floor.CCW ? -1 : 1);
         if (!Due(!floor.CCW, angle, target)) return true;
 
         // Three-planet reversals are barriers. With two planets either direction picks the same neighbor.

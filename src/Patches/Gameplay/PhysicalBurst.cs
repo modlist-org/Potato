@@ -313,7 +313,8 @@ internal static class PhysicalBurst
         if (async)
         {
             if (!AsyncInputManager.isActive || !AsyncInputManager.offsetTickUpdated) return true;
-            until = Math.Min(song, AsyncInputUtils.GetSongPosition(c, AsyncInputManager.targetSongTick));
+            // The conductor has not updated the song position yet. See VirtualGameplayStep.Otto.
+            until = AsyncInputUtils.GetSongPosition(c, AsyncInputManager.targetSongTick);
         }
         var s = new BurstPlan.State { Angle = chosen.angle, Snapped = chosen.snappedLastAngle, Target = chosen.targetExitAngle,
             Last = p.lastHit, Speed = sys.speed, CW = sys.isCW };
@@ -331,7 +332,7 @@ internal static class PhysicalBurst
                 Drop();
                 return true;
             }
-        Cross(p, ctrl, sys, c, floors, start, end, s, song, __0);
+        Cross(p, ctrl, sys, c, floors, start, end, s, Math.Max(song, until), __0);
         p.keyTimes.Clear();
         p.Hit(__0, true);
         return false;

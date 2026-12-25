@@ -53,6 +53,9 @@ internal static unsafe class TextureCache
         catch (Exception ex) { Main.Warn($"Decoded images will not be kept on disk: {ex.Message}"); }
     }
 
+    // No file has this name, so both forms of an image keep their own entry.
+    private static string Key(string path, bool packed) => packed ? path + "\nBC3" : path;
+
     private static string Name(string path, long length, long time)
     {
         ulong hash = 14695981039346656037;
@@ -66,19 +69,29 @@ internal static unsafe class TextureCache
             if (!used.TryGetValue(name, out int last) || last < load) used[name] = load;
     }
 
+    // This load uses the entry.
+    internal static void Keep(Entry entry)
+    {
+        if (entry.File == null) return;
+        Use(entry.File, Load);
+        // The write time orders entries for removal.
+        try { File.SetLastWriteTimeUtc(entry.File, DateTime.UtcNow); }
+        catch (Exception) { }
+    }
+
     // A later load already has this image on disk.
     internal static bool Superseded(TexturePrefetch.Image image)
     {
         if (directory == null) return true;
-        lock (gate) return used.TryGetValue(Name(image.Path, image.Length, image.Time), out int last) && last > image.Load;
+        lock (gate) return used.TryGetValue(Name(Key(image.Path, image.Packed), image.Length, image.Time), out int last) && last > image.Load;
     }
 
-    internal static Entry Find(string path, long length, long time)
+    internal static Entry Find(string path, long length, long time, bool packed = false, bool keep = true)
     {
         if (directory == null) return null;
         try
         {
-            string name = Name(path, length, time);
+            string name = Name(Key(path, packed), length, time);
             if (!File.Exists(name)) return null;
             Entry entry;
             using (var file = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192))
@@ -89,9 +102,10 @@ internal static unsafe class TextureCache
                 entry = new Entry { File = name, Width = input.ReadInt32(), Height = input.ReadInt32(),
                     Format = (TextureFormat)input.ReadInt32() };
                 if (entry.Width is <= 0 or > 16384 || entry.Height is <= 0 or > 16384 ||
-                    entry.Format is not (TextureFormat.RGBA32 or TextureFormat.RGB24)) return null;
+                    (packed ? entry.Format != TextureFormat.DXT5 || (entry.Width | entry.Height) % 4 != 0
+                        : entry.Format is not (TextureFormat.RGBA32 or TextureFormat.RGB24))) return null;
                 int count = input.ReadInt32();
-                long size = (long)entry.Width * entry.Height * (entry.Format == TextureFormat.RGB24 ? 3 : 4);
+                long size = (long)entry.Width * entry.Height * TexturePrefetch.Image.PixelSize(entry.Format);
                 if (count != (size + Block - 1) / Block) return null;
                 entry.Offsets = new long[count];
                 entry.Sizes = new int[count];
@@ -109,10 +123,7 @@ internal static unsafe class TextureCache
                 for (int i = 0; i < count; at += entry.Sizes[i++]) entry.Offsets[i] = at;
                 if (at != file.Length) return null;
             }
-            Use(name, Load);
-            // The write time orders entries for removal.
-            try { File.SetLastWriteTimeUtc(name, DateTime.UtcNow); }
-            catch (Exception) { }
+            if (keep) Keep(entry);
             return entry;
         }
         catch (Exception) { return null; }
@@ -142,7 +153,7 @@ internal static unsafe class TextureCache
     internal static bool Write(int load, string path, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
     {
         if (directory == null) return false;
-        string name = Name(path, length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string name = Name(Key(path, format == TextureFormat.DXT5), length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             if (File.Exists(name)) File.Delete(name);

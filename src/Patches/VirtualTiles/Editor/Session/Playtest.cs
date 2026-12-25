@@ -96,7 +96,6 @@ internal sealed partial class EditorSession
         private readonly Dictionary<string, TextureManager.CustomTexture> textures;
         private readonly Dictionary<string, DateTime> files = new(StringComparer.Ordinal);
         private readonly scrDecoration[] objects;
-        private readonly List<scrDecoration> toggle = new();
         private readonly LevelEvent[] sources;
         private readonly scrDecorationManager manager;
         private readonly DecoStore store = DecoStore.Current;
@@ -142,15 +141,6 @@ internal sealed partial class EditorSession
             }
             foreach (var e in document.Facade.levelEvents) rows.Add(new VirtualFloorStore.SourceStamp(e));
             foreach (var e in document.Facade.settings) rows.Add(new VirtualFloorStore.SourceStamp(e));
-            int foreground = LayerMask.NameToLayer("Foreground");
-            foreach (var d in objects)
-            {
-                // Only the editor's foreground pick layer is idle while View is suspended.
-                // Gameplay queries use layer 21. Keep physical and custom colliders native.
-                if (d.GetType() != typeof(scrVisualDecoration) || d.useHitbox || !d.editorCollider ||
-                    d.editorCollider.gameObject.layer != foreground || d.editorCollider.attachedRigidbody ||
-                    !string.IsNullOrEmpty(d.sourceLevelEvent.GetString("components"))) toggle.Add(d);
-            }
         }
 
         internal bool Matches(EditorSession session)
@@ -246,7 +236,7 @@ internal sealed partial class EditorSession
 
         internal void Toggle(bool enabled)
         {
-            foreach (var d in toggle) if (d) d.SetCollider(enabled);
+            foreach (var d in objects) if (d) d.SetCollider(enabled);
         }
 
         internal void Retain(TextureManager target)

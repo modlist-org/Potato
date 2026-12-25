@@ -129,10 +129,14 @@ internal static class RenderGuard
         stockDrivers = true;
     }
 
-    internal static bool Gameplay()
+    // A chart that is running, in the game or in the editor's Play mode. False while the editor is paused, when rows can be edited.
+    internal static bool Playing => ADOBase.isScnGame || ADOBase.isLevelEditor && ADOBase.customLevel &&
+        ADOBase.editor.playMode && !ADOBase.controller.paused;
+
+    internal static bool Gameplay(bool editor = false)
     {
         if (!compatible || busy != 0 || Environment.CurrentManagedThreadId != mainThread ||
-            !Application.isPlaying || !ADOBase.isScnGame || ADOBase.isLevelEditor || ADOBase.isInternalLevel ||
+            !Application.isPlaying || !(editor ? Playing : ADOBase.isScnGame) || ADOBase.isInternalLevel ||
             ADOBase.isCLS || ADOBase.isLevelSelect || ADOBase.isBundleLevel || Time.captureDeltaTime != 0) return false;
         var scene = ADOBase.customLevel;
         var c = ADOBase.controller;

@@ -29,6 +29,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool ReleaseClosedEditor = true;
     public bool BulkEditorPicking = false;
     public bool PrewarmRecolorMeshes = false;
+    // BC3 takes a quarter of the graphics memory. Lossy: off keeps the exact pixels.
+    public bool CompressTextures = true;
 
     // Gameplay & VFX
     public bool VolumeTrackZeroAlloc = true;

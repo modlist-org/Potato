@@ -110,7 +110,7 @@ public sealed class DecorationGpuPassModule : IPotatoModule
     {
         source = null;
         rt = null;
-        if (!RenderGuard.Gameplay() || ADOBase.controller.disableV15Features || d.manager != ADOBase.controller.decorationManager ||
+        if (!RenderGuard.Gameplay(editor: true) || ADOBase.controller.disableV15Features || d.manager != ADOBase.controller.decorationManager ||
             d.GetType() != typeof(scrVisualDecoration) || d.decType != DecorationType.Image || d.sourceLevelEvent == null ||
             (d.sourceLevelEvent.TryGet<string>("components", out var extra) && !string.IsNullOrEmpty(extra)) ||
             !d.GetVisible() || d.blendModeEffect == null || d.meshBlendModeEffect == null ||
