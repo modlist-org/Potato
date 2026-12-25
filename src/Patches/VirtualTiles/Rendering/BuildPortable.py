@@ -79,6 +79,13 @@ Shader "Hidden/Potato/FilterFuse0" {
 #else
 #define ONE 1.0
 #endif
+#ifdef SHADER_API_METAL
+// The game's Metal programs join these, and disable_fastmath keeps them apart here unless the source asks.
+// Metal compiles the game's programs with fast math, which also reorders them. The Metal branches below spell out that order.
+#define MAD(a, b, c) mad(a, b, c)
+#else
+#define MAD(a, b, c) ((a) * (b) + (c))
+#endif
 float4 _Head[2];
 // Operation, then its value and time.
 float4 _Steps[8];
@@ -100,13 +107,21 @@ float4 Head(float2 uv) {
     float b = p.x * (p.z * p.y);
     precise float3 k = uv.xyy + 0.001;
     precise float2 q = float2(mad(b, 0.0017, 0.025) * 0.75, -0.015) + k.xy;
-#ifdef SHADER_API_VULKAN
-    // The game's Vulkan program adds in another order.
+#if defined(SHADER_API_VULKAN) || defined(SHADER_API_METAL)
+    // The game's Vulkan and Metal programs add in another order.
     q = float2(mad(mad(b, 0.0017, 0.025), 0.75, uv.x), uv.y + 0.001 * ONE) + float2(0.001, -0.015);
 #endif
     precise float x = mad(b, 0.0017, uv.x) + 0.001;
     float3 c = TEX(float2(x, k.z)).xyz + 0.05;
-    c = TEX(q).xyz * float3(0.08, 0.05, 0.08) + c;
+    c = MAD(TEX(q).xyz, float3(0.08, 0.05, 0.08), c);
+#ifdef SHADER_API_METAL
+    c = clamp(mad(c, 0.6, c * c * 0.4), 0.0, 1.0);
+    float v = 16.0 * (((uv.x * uv.y) * (1.0 - uv.x)) * (1.0 - uv.y));
+    float l = mad(sin(mad(uv.y * _Head[1].y, 1.5, 3.5 * time)), 0.35, 0.35);
+    float f = mad(sin(110.0 * time), 0.01, 1.0);
+    f = mad(min(floor(sin(mad(uv.y, 6.0, time * 2.6)) + 1.95), 1.1), 0.25, f);
+    c = c * (float3(3.66, 2.94, 2.66) * (mad(pow(l, 1.7), 0.7, 0.4) * (pow(v, 0.3) * f)));
+#else
     c = clamp(c * 0.6 + 0.4 * c * c, 0.0, 1.0);
     float v = w.z * uv.y * (1.0 - uv.x) * (1.0 - uv.y);
     c *= pow(v, 0.3);
@@ -116,6 +131,7 @@ float4 Head(float2 uv) {
     float f = 1.0 + 0.01 * sin(110.0 * time);
     f += min(floor(sin(6.0 * uv.y + time * 2.6) + 1.95), 1.1) * 0.25;
     c *= f;
+#endif
     if (uv.x < 0.0 || uv.x > 1.0) c = 0.0;
     if (uv.y < 0.0 || uv.y > 1.0) c = 0.0;
     return float4(c, 1.0);
@@ -126,9 +142,13 @@ float4 Head(float2 uv) {
     float4 d = float2(_Head[0].z / _Head[1].x, 0.0).xyyx;
     float4 p = d + uv.xyxy, n = -d + uv.xyxy;
     float4 r = TEX(p.xy), t = TEX(p.zw), l = TEX(n.xy), b = TEX(n.zw), c = TEX(uv);
+#ifdef SHADER_API_METAL
+    float4 sum = (c + (b + (l + (r + t)))) * (value * 1.80000007);
+#else
     float4 sum = t + (b + (r + (l + c)));
     sum = ((value * 9.0) * sum) * 0.200000003;
-    float4 x = (value * 9.0 + 1.0) * c + -sum;
+#endif
+    float4 x = MAD(MAD(value, 9.0, 1.0), c, -sum);
     float4 low = min(t, min(b, min(r, min(l, c))));
     float4 high = max(t, max(b, max(r, max(l, c))));
     return min(high, max(x, low));
@@ -137,13 +157,17 @@ float4 Head(float2 uv) {
 Texture2D _MediumBloom, _LargeBloom;
 SamplerState sampler_MediumBloom, sampler_LargeBloom;
 float4 Head(float2 uv) {
+#ifdef SHADER_API_METAL
+    float4 a = _LargeBloom.Sample(sampler_LargeBloom, uv) * (_Head[1] * _Head[0].y);
+#else
     float4 a = _LargeBloom.Sample(sampler_LargeBloom, uv) * _Head[1] * _Head[0].y;
+#endif
     float4 b = _MediumBloom.Sample(sampler_MediumBloom, uv) * _Head[1];
-    a = b * _Head[0].x + a;
+    a = MAD(b, _Head[0].x, a);
     b = TEX(uv);
     if (_Head[0].z == 0.0) return a + b;
     float4 c = a + b;
-    return max(-b * a + c, b);
+    return max(MAD(-b, a, c), b);
 }
 #endif
 
@@ -152,6 +176,10 @@ float4 Head(float2 uv) {
 float4 Store(float4 v) {
     // GPUs convert to 8 bits differently. NVIDIA keeps only 12 bits first. FilterFusion picks the one that passes its test.
     precise float4 r = _Round != 0.0 ? ceil(floor(saturate(v) * 4096.0) * (255.0 / 4096.0) - 0.5) : floor(saturate(v) * 255.0 + 0.5);
+#ifdef SHADER_API_METAL
+    // Apple GPUs round exactly, but the sum above can reach the next integer from just below the half.
+    if (_Round == 0.0) r -= mad(saturate(v), 255.0, 0.5 - r) < 0.0 ? 1.0 : 0.0;
+#endif
     precise float4 z = r * 0.00392156862745098;
 #ifdef SHADER_API_VULKAN
     z = max(z, _Round - 1.0);
@@ -166,25 +194,29 @@ float4 Step(float4 a, float4 s, float2 uv) {
     float4 r = a;
     if (op <= 2) {
         float3 d = -a.xyz + dot(a.xyz, float3(0.222000003, 0.707000017, 0.0710000023));
-        r.xyz = s.y * d + a.xyz;
-        if (op == 1) r.xyz = s.y * float3(0.437000006, 0.171000004, 0.0780000016) + r.xyz;
+        r.xyz = MAD(s.y, d, a.xyz);
+        if (op == 1) r.xyz = MAD(s.y, float3(0.437000006, 0.171000004, 0.0780000016), r.xyz);
         r.w = 1.0;
     } else if (op == 3) {
-        r = float4(s.y * (a.xyz + -0.5) + 0.5, 1.0);
+        r = float4(MAD(s.y, a.xyz + -0.5, 0.5), 1.0);
     } else if (op == 4) {
         float2 k = uv + 4.0;
+#ifdef SHADER_API_METAL
+        float3 x = ((s.z * k.x) * k.y) * float3(10.0, 0.769230783, 0.08130081);
+#else
         float3 x = ((k.y * k.x) * s.z) * float3(10.0, 0.769230783, 0.08130081);
+#endif
 #ifdef SHADER_API_VULKAN
         x = max(x, _Round - 1.0);
 #endif
-        float2 z = -floor(x.yz) * float2(13.0, 123.0) + x.xx;
+        float2 z = MAD(-floor(x.yz), float2(13.0, 123.0), x.xx);
         z = z + 1.0;
         float g = z.y * z.x;
 #ifdef SHADER_API_VULKAN
         g = max(g, -1e30 * ONE);
 #endif
-        g = -floor(g * 100.0) * 0.00999999978 + g;
-        r = (g + -0.00499999989) * s.y + a;
+        g = MAD(-floor(g * 100.0), 0.00999999978, g);
+        r = MAD(g + -0.00499999989, s.y, a);
     } else if (op == 5) {
         // One direction of the blur at size 0: five reads of the same pixel.
         float3 x = a.xyz + a.xyz;
