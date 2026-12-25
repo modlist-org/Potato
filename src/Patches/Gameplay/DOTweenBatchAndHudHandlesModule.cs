@@ -79,6 +79,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
         if (level != LevelLifecycle.LevelGeneration) ClearAnimations();
         level = LevelLifecycle.LevelGeneration;
         labels.Clear();
+        stockUpdate = !RenderGuard.Exclusive(Method<scrHitTextMesh>("Update"));
         cursor = 0;
         EngineLoop.Reset();
     }
@@ -93,6 +94,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
         harmony.Patch(Method<scrHitTextMesh>("Init", typeof(HitMargin)), postfix: Patch(nameof(InitText)));
         harmony.Patch(Method<scrHitTextMesh>("Show", typeof(Vector3), typeof(Vector3), typeof(float), typeof(float),
             typeof(float), typeof(float), typeof(string)), transpiler: Patch(nameof(Hud)));
+        stockUpdate = !RenderGuard.Exclusive(Method<scrHitTextMesh>("Update"));
         harmony.Patch(Method<scrHitTextMesh>("Update"), transpiler: Patch(nameof(Hud)));
         harmony.Patch(Method<scrHitErrorMeter>("AddHit", typeof(float), typeof(HitMargin), typeof(float),
             typeof(scrPlanet), typeof(scrFloor)), prefix: Patch(nameof(Tick)), transpiler: Patch(nameof(Hand)));

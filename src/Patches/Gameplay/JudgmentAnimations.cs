@@ -8,6 +8,7 @@ using DG.Tweening;
 using HarmonyLib;
 using TMPro;
 using UnityEngine;
+using UnityEngine.Rendering;
 using static Potato.GameplayIL;
 
 namespace Potato;
@@ -38,8 +39,23 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         FontColor32(text) = value;
         var info = text.textInfo.meshInfo[0];
         for (int i = 0; i < info.vertexCount; i++) info.colors32[i] = value;
-        info.mesh.colors32 = info.colors32;
+        // Bounds and layout stay, so no renderer has to hear about it.
+        info.mesh.SetColors(info.colors32, 0, info.colors32.Length, MeshUpdateFlags.DontNotifyMeshUsers |
+            MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
     }
+
+    // TextMeshPro checks the scale of every registered text each frame, seen or not. A label's scale only changes here.
+    private static readonly Action<TMP_Text> Unregister = (Action<TMP_Text>)AccessTools.DeclaredMethod(typeof(TMP_UpdateManager),
+        "UnRegisterTextObjectForUpdate", new[] { typeof(TMP_Text) }).CreateDelegate(typeof(Action<TMP_Text>));
+    private static readonly Action<TMP_Text> Register3D = (Action<TMP_Text>)AccessTools.DeclaredMethod(typeof(TMP_UpdateManager),
+        "RegisterTextObjectForUpdate", new[] { typeof(TMP_Text) }).CreateDelegate(typeof(Action<TMP_Text>));
+    private static readonly Action<TMP_Text> CheckScale = (Action<TMP_Text>)AccessTools.DeclaredMethod(typeof(TMP_Text),
+        "InternalUpdate", Type.EmptyTypes).CreateDelegate(typeof(Action<TMP_Text>));
+    private static readonly AccessTools.FieldRef<scrHitTextMesh, bool> OnScreen =
+        AccessTools.FieldRefAccess<scrHitTextMesh, bool>("forceOnScreen");
+    private static readonly AccessTools.FieldRef<scrHitTextMesh, float> Timer =
+        AccessTools.FieldRefAccess<scrHitTextMesh, float>("timer");
+    private static bool stockUpdate;
 
     internal static bool Same(Color32 a, Color32 b) => a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 
@@ -53,7 +69,25 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         internal Vector3 scale, punch;
         internal int steps;
         internal float elasticity, interval;
-        internal bool parked;
+        internal bool parked, owned;
+
+        // Animate then does the work of the label's own Update and of TextMeshPro's scale check.
+        internal void Own(bool own)
+        {
+            if (owned == own) return;
+            owned = own;
+            mesh.enabled = !own && !parked;
+            var update = own ? Unregister : Register3D;
+            if (own || mesh.text.isActiveAndEnabled) update(mesh.text);
+            if (own || mesh.xPerfectBorder.isActiveAndEnabled) update(mesh.xPerfectBorder);
+        }
+
+        internal void Rescale()
+        {
+            if (!owned) return;
+            CheckScale(mesh.text);
+            if (bordered) CheckScale(mesh.xPerfectBorder);
+        }
 
         // DOPunchScale uses successively longer OutQuad segments and alternating,
         // shrinking displacements. Retain the parameters instead of three arrays.
@@ -84,7 +118,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         {
             if (parked == hide) return;
             parked = hide;
-            mesh.enabled = !hide;
+            mesh.enabled = !hide && !owned;
             mesh.text.renderer.forceRenderingOff = hide;
             mesh.xPerfectBorder.renderer.forceRenderingOff = hide;
         }
@@ -134,6 +168,8 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         label.Park(false);
         // Show has already set the border's visibility.
         label.bordered = mesh.xPerfectBorder.gameObject.activeSelf;
+        label.Own(!stockUpdate && !OnScreen(mesh) && !scrController.coopMode);
+        label.Rescale();
         label.age = label.fadeAge = 0;
         label.delay = .5f / speed;
         label.fade = .7f / speed;
@@ -255,6 +291,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
             label.mesh.dead = true;
             label.mesh.gameObject.SetActive(false);
             label.Park(false);
+            label.Own(false);
         }
         playing.Clear();
         pooled.Clear();
@@ -276,8 +313,21 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
             if (!mesh || mesh.dead) { StopAt(i); continue; }
             float age = label.age;
             label.age += dt;
-            if (age < label.duration) label.transform.localScale = label.ScaleAt(label.age);
-            if (label.age <= label.delay) continue;
+            if (age < label.duration)
+            {
+                label.transform.localScale = label.ScaleAt(label.age);
+                label.Rescale();
+            }
+            if (label.owned && (Timer(mesh) += Time.deltaTime) > 1.25f)
+            {
+                mesh.dead = true;
+                Kill(label.transform, false);
+                Kill(mesh.text, false);
+                Sleep(mesh.gameObject, mesh);
+                StopAt(i);
+                continue;
+            }
+            if (label.age <= label.delay || label.fadeAge >= label.fade) continue;
             var color = mesh.text.color;
             if (age <= label.delay)
             {
@@ -294,7 +344,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
                 var border = LastColor(mesh);
                 LabelColor(mesh.xPerfectBorder, border.WithAlpha(border.a - border.a * ease));
             }
-            if (t == 1 && label.age >= label.duration) StopAt(i);
+            if (t == 1 && label.age >= label.duration && !label.owned) StopAt(i);
         }
         for (int i = fading.Count - 1; i >= 0; --i)
         {

@@ -269,7 +269,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     private void Prepare()
     {
-        templates = new FloorTemplateCache();
+        templates = editor == null ? TakeWarmed() : new FloorTemplateCache();
         gc = ADOBase.gc;
         var prefab = ADOBase.lm.meshFloor;
         var floor = prefab.GetComponent<scrFloor>();
@@ -656,11 +656,14 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         return template != templates.Simple && template.Valid && area.Hits(template.Polygon, Transform(p));
     }
 
-    private Template BodyTemplate(in FloorSample floor, TrackStyle style, float width, float length, bool priority)
+    private Template BodyTemplate(in FloorSample floor, TrackStyle style, float width, float length, bool priority) =>
+        BodyTemplate(templates, floor, style, width, length, priority);
+
+    private Template BodyTemplate(FloorTemplateCache cache, in FloorSample floor, TrackStyle style, float width, float length, bool priority)
     {
         float entry = (Mathf.PI / 2f - (float)floor.EntryAngle) % (Mathf.PI * 2f);
         float exit = (Mathf.PI / 2f - (float)floor.ExitAngle) % (Mathf.PI * 2f);
-        return templates.Get((entry + 0f) * Mathf.Rad2Deg, exit * Mathf.Rad2Deg, width, length,
+        return cache.Get((entry + 0f) * Mathf.Rad2Deg, exit * Mathf.Rad2Deg, width, length,
             floor.MidSpin ? 3 : 40, style == TrackStyle.Gems, hex, inset, priority);
     }
 
@@ -807,8 +810,8 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
     {
         c = m.MultiplyPoint3x4(local.center);
         var e = local.extents;
-        r = new Vector3(Math.Abs(m.m00) * e.x + Math.Abs(m.m01) * e.y,
-            Math.Abs(m.m10) * e.x + Math.Abs(m.m11) * e.y, Math.Abs(m.m20) * e.x + Math.Abs(m.m21) * e.y);
+        r = new Vector3(Abs(m.m00) * e.x + Abs(m.m01) * e.y,
+            Abs(m.m10) * e.x + Abs(m.m11) * e.y, Abs(m.m20) * e.x + Abs(m.m21) * e.y);
         return float.IsFinite(c.x) && float.IsFinite(c.y) && float.IsFinite(c.z) && float.IsFinite(r.x + r.y + r.z);
     }
 
@@ -1022,6 +1025,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         buffers?.Dispose();
         buffers = null;
         tree = null;
+        KeepWarmed();
         templates = null;
         gc = null;
         top = bottom = default;

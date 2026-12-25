@@ -10,15 +10,17 @@ internal static partial class StreamingChartLoader
 {
     private sealed partial class Reader
     {
-        private const int Window = 4 << 20, Overlap = 16384;
+        private const int Smallest = 512 << 10, Largest = 4 << 20, Overlap = 16384;
+        private int window;
         private long begin, finish;
         private bool closed;
         private int count;
         private int[] ids;
         private ulong[] simpleRows;
         private float[] degrees;
+        private static readonly float[] powers = { 1, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f, 1e6f, 1e7f, 1e8f, 1e9f };
 
-        private bool LargeArray() => Environment.ProcessorCount > 1 && file.Length - file.Position + end - pos >= Window;
+        private bool LargeArray() => Environment.ProcessorCount > 1 && file.Length - file.Position + end - pos >= Smallest * 2;
 
         // A guessed boundary inside a string or nested object cannot match the preceding
         // reader's validated top-level comma. Resume serially at the last proven offset.
@@ -27,21 +29,23 @@ internal static partial class StreamingChartLoader
             long next = file.Position - end + pos, length = file.Length;
             int workers = Math.Min(12, Environment.ProcessorCount);
             var buffers = new byte[workers][];
+            // Give every worker a share of a small chart.
+            window = (int)Math.Clamp((length - next) / workers + 4096, Smallest, Largest) & ~4095;
             string path = file.Name;
             bool editor = draft.Extensions != null;
             while (next < length)
             {
                 long origin = next;
-                int n = (int)Math.Min(workers, (length - origin - 1) / Window + 1);
+                int n = (int)Math.Min(workers, (length - origin - 1) / window + 1);
                 var parts = new Reader[n];
                 Parallel.For(0, n, new ParallelOptions { CancellationToken = cancel }, i =>
                 {
                     try
                     {
-                        long offset = origin + (long)i * Window;
+                        long offset = origin + (long)i * window;
                         var local = new ChartDraft();
                         if (editor) local.Extensions = new();
-                        var part = new Reader(null, cancel, local, buffers[i] ??= new byte[Window + Overlap]);
+                        var part = new Reader(null, cancel, local, buffers[i] ??= new byte[window + Overlap]) { window = window };
                         using (var stream = Open(path))
                         {
                             stream.Position = offset;
@@ -147,10 +151,10 @@ internal static partial class StreamingChartLoader
             begin = offset + pos;
             if (actions)
             {
-                ids = new int[Window / 64];
+                ids = new int[window / 64];
                 simpleRows = new ulong[ids.Length / 64];
             }
-            else degrees = new float[Window / 12];
+            else degrees = new float[window / 12];
             fixed (byte* data = buffer)
             {
                 byte* p = data + pos, limit = data + end;
@@ -181,25 +185,42 @@ internal static partial class StreamingChartLoader
                     {
                         if (count == degrees.Length) Array.Resize(ref degrees, count * 2);
                         byte* q = p;
-                        int value = 0;
-                        while (q < limit && (uint)(*q - '0') <= 9 && q - p < 9)
+                        bool negative = *p == '-';
+                        if (negative) q++;
+                        byte* whole = q;
+                        int value = 0, scale = 0;
+                        while (q < limit && (uint)(*q - '0') <= 9 && q - whole < 9)
                             value = value * 10 + *q++ - '0';
-                        if (q == p || q == limit || *p == '0' && q - p > 1 ||
-                            *q is (byte)'.' or (byte)'e' or (byte)'E')
+                        bool plain = q != whole && (*whole != '0' || q - whole == 1);
+                        if (plain && q < limit && *q == '.')
+                        {
+                            byte* point = q++;
+                            while (q < limit && (uint)(*q - '0') <= 9 && q - whole < 9)
+                                value = value * 10 + *q++ - '0';
+                            scale = (int)(q - point) - 1;
+                            // One division of two exact floats rounds like the parser.
+                            plain = scale != 0 && value < 1 << 24;
+                        }
+                        if (!plain || negative && value == 0 || q == limit || *q is not ((byte)',' or (byte)']' or (byte)' '))
                         {
                             pos = (int)(p - data);
                             degrees[count++] = Number();
                             p = data + pos;
                         }
-                        else { degrees[count++] = value; p = q; }
+                        else
+                        {
+                            float degree = scale == 0 ? value : value / powers[scale];
+                            degrees[count++] = negative ? -degree : degree;
+                            p = q;
+                        }
                     }
-                    bool boundary = actions && p - data > Window;
+                    bool boundary = actions && p - data > window;
                     p = White(p, limit);
                     if (p == limit) return false;
                     if (*p == ']') { closed = true; finish = offset + (p - data) + 1; return true; }
                     // Only split at proven commas. Replay legacy separators in the serial reader.
                     if (*p != ',') return false;
-                    if (boundary || !actions && p - data >= Window)
+                    if (boundary || !actions && p - data >= window)
                     {
                         finish = offset + (p - data) + 1;
                         return true;

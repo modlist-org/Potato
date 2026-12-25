@@ -32,6 +32,7 @@ internal sealed partial class VirtualFixture
             }
             LoadPause44(dir);
             EditDecorations46(Path.Combine(dir, "decorations.adofai"));
+            SharedPlay(Path.Combine(dir, "shared.adofai"));
             string path = Path.Combine(dir, "small.adofai");
             var ids = Enumerable.Range(1, 600);
             File.WriteAllText(path, "{\"settings\":{\"version\":13,\"bpm\":120,\"defaultBGShapeType\":\"none\"},\"angleData\":[" +
@@ -442,6 +443,49 @@ internal sealed partial class VirtualFixture
         Check(speeds.Count == 2 && Convert.ToSingle(speeds[0]["beatsPerMinute"]) == 8000 &&
             Convert.ToSingle(speeds[1]["bpmMultiplier"]) == 2, "Seedbean speed order");
         Console.WriteLine("3.1 Seedbean 6,770,913: actual binding, incremental/full, undo/redo, all angles and speed order PASS");
+    }
+
+    // Play reuses the floors of the editor. It must match a full rebuild and must not lend out an editable event.
+    static void SharedPlay(string path)
+    {
+        string Chart(string more) => "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[" +
+            string.Join(",", Enumerable.Range(0, 12000).Select(i => i % 7 * 15)) + "],\"actions\":[" +
+            "{\"floor\":5,\"eventType\":\"Twirl\"},{\"floor\":9,\"eventType\":\"SetSpeed\",\"speedType\":\"Multiplier\",\"bpmMultiplier\":2}," +
+            "{\"floor\":20,\"eventType\":\"ColorTrack\",\"trackColor\":\"112233\",\"trackStyle\":\"Neon\"}," +
+            "{\"floor\":30,\"eventType\":\"AnimateTrack\",\"trackAnimation\":\"Fade\",\"beatsAhead\":8,\"beatsBehind\":4}," +
+            "{\"floor\":40,\"eventType\":\"MoveTrack\",\"startTile\":[0,\"ThisTile\"],\"endTile\":[15,\"ThisTile\"],\"duration\":4,\"positionOffset\":[3,1],\"opacity\":50,\"ease\":\"Linear\"}," +
+            "{\"floor\":60,\"eventType\":\"PositionTrack\",\"positionOffset\":[1,2]" + more + "}],\"decorations\":[]}";
+        File.WriteAllText(path, Chart(""));
+        using var d = (EditorDocument)Open(path);
+        Project(d);
+        var clock = Clock(d);
+        clock.GameWorld = true;
+        Check(d.TryPlayProjection(clock), "shared Play refused");
+        string State()
+        {
+            var text = new System.Text.StringBuilder();
+            foreach (var c in d.Store.Commands) text.Append($"{c.Key} {c.FloorId} {c.SourceId} {c.Type} {c.StartTime:R} {c.Duration:R};");
+            foreach (int i in Enumerable.Range(0, 80).Append(d.Count - 1))
+            {
+                d.Store.Read(i, out var f);
+                d.Store.Eval(i, 3, out var p);
+                text.Append($"{f.EntryTime:R} {f.StartPos.x:R} {f.StartPos.y:R} {f.Speed:R} {f.CCW} {f.IsPortal} {p.Position.x:R} {p.Opacity:R} {p.Color.r:R} {p.Style};");
+            }
+            return text.ToString();
+        }
+        string shared = State();
+        var move = d.Store.Commands.Single(c => c.Type == E.MoveTrack);
+        var lent = d.Store.Materialize(move.SourceId);
+        Check(!ReferenceEquals(lent, d.Facade.levelEvents.Single(e => e.eventType == E.MoveTrack)), "facade event lent to Play");
+        lent["duration"] = 99f;
+        Project(d);
+        Project(d, true);
+        Check(State() == shared, "shared Play differs from a rebuild");
+        File.WriteAllText(path, Chart(",\"editorOnly\":true"));
+        using var only = (EditorDocument)Open(path);
+        Project(only);
+        Check(!only.TryPlayProjection(clock), "editor-only position shared with Play");
+        Console.WriteLine("Shared Play projection with track events PASS");
     }
 
     static void Boundary(string path)

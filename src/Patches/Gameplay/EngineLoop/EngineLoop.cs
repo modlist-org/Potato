@@ -41,6 +41,7 @@ internal static class EngineLoop
         harmony.Patch(AccessTools.DeclaredMethod(typeof(PlayerLoop), nameof(PlayerLoop.GetCurrentPlayerLoop)), prefix: Hook(nameof(ForeignRead)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(PlayerLoop), nameof(PlayerLoop.SetPlayerLoop)), prefix: Hook(nameof(ForeignWrite)));
         IdleUi.Install(harmony);
+        IdleScripts.Install(harmony);
         Main.RenderRestoreHook -= Restore;
         Main.RenderRestoreHook += Restore;
     }
@@ -92,6 +93,7 @@ internal static class EngineLoop
             if (loop.subSystemList == null) { failed = true; return; }
             PlayerLoop.SetPlayerLoop(loop);
             Active = true;
+            IdleScripts.Pause();
             int workers = JobsUtility.JobWorkerCount;
             // Physical floors are real renderers, and culling them does fill every worker.
             if (workers > Workers && VirtualTileRuntime.Ready)
@@ -168,6 +170,7 @@ internal static class EngineLoop
         End();
         CameraChain.Release();
         IdleUi.Release();
+        IdleScripts.Resume();
         StockScriptOpt.ForgetLabels();
     }
 

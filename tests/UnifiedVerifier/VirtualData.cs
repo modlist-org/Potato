@@ -47,6 +47,28 @@ internal sealed partial class VirtualFixture
             File.WriteAllText(path, "{\"settings\":{\"version\":15},\"angleData\":[0],\"actions\":[{\"floor\":0,\"active\":false,\"eventType\":\"Pause\"}]}");
             using (var d = StreamingChartLoader.Scan(path, CancellationToken.None))
                 Check(!d.UseStock && d.Status == LoadResult.Successful, "v15 virtual admission");
+            // Large arrays are split between workers and most decimals skip the parser.
+            var random = new System.Random(264);
+            var words = new string[400000];
+            for (int i = 0; i < words.Length; i++)
+            {
+                int digits = random.Next(0, 9);
+                words[i] = i % 997 == 0 ? new[] { "-0", "-0.0", "0.0", "1E-05", "999", "16777217.5", "123456789", "0.00000001" }[i / 997 % 8] :
+                    (random.Next(3) == 0 ? "-" : "") + random.Next(random.Next(1, 100000)) +
+                    (digits == 0 ? "" : "." + random.Next(100000000).ToString("D8").Substring(0, digits));
+            }
+            File.WriteAllText(path, "{\"settings\":{\"version\":19},\"angleData\":[" + string.Join(", ", words, 0, 200000) + ",\n" +
+                string.Join(",", words, 200000, 200000) + "],\"actions\":[]}");
+            using (var d = StreamingChartLoader.Scan(path, default))
+            {
+                Check(!d.UseStock && d.Angles.Length == words.Length, d.Reason ?? "split angles");
+                for (int i = 0; i < words.Length; i++)
+                {
+                    float expected = float.Parse(words[i], System.Globalization.CultureInfo.InvariantCulture);
+                    if (words[i] == "-0") expected = 0; // A whole number has no sign at zero.
+                    Check(BitConverter.SingleToInt32Bits(d.Angles[i]) == BitConverter.SingleToInt32Bits(expected), "angle " + words[i]);
+                }
+            }
             try { StreamingChartLoader.Scan(path, new CancellationToken(true)); throw new Exception("not cancelled"); }
             catch (OperationCanceledException) { }
         }

@@ -46,6 +46,8 @@ internal sealed partial class EditorView : IEditorView
     internal bool Pulsing(int id) => Contains(selection, id) ||
         Count == 0 && previous == id && selection.DecorationKeys?.Length > 0;
 
+    internal void WarmAhead() => Editor.StartCoroutine(renderer.WarmAhead());
+
     internal EditorView(IEditorSession session)
     {
         this.session = session;

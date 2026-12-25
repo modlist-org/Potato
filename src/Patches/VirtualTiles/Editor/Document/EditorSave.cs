@@ -15,7 +15,7 @@ internal sealed partial class EditorDocument
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-    private static LevelEvent Clone(LevelEvent source)
+    internal static LevelEvent Clone(LevelEvent source)
     {
         var copy = source.Copy();
         foreach (var pair in source.GetData()) copy[pair.Key] = Deep(pair.Value);

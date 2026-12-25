@@ -45,31 +45,53 @@ internal sealed partial class VirtualFloorStore
         return result;
     }
 
+    private readonly struct Shape : IEquatable<Shape>
+    {
+        private readonly int entry, exit, width, length, kind;
+
+        internal unsafe Shape(float entry, float exit, float width, float length, bool mid, TrackStyle style)
+        {
+            (this.entry, this.exit, this.width, this.length) = (*(int*)&entry, *(int*)&exit, *(int*)&width, *(int*)&length);
+            kind = (int)style * 2 + (mid ? 3 : 2); // Never the default value.
+        }
+
+        public bool Equals(Shape s) => entry == s.entry && exit == s.exit && width == s.width && length == s.length && kind == s.kind;
+        public override bool Equals(object other) => other is Shape s && Equals(s);
+        public override int GetHashCode() =>
+            unchecked(((((entry * 397 ^ exit) * 397 ^ width) * 397 ^ length) * 397 ^ kind) * -1640531535);
+    }
+
     // One floor for each distinct body shape, in track order.
     internal List<int> Shapes(int most)
     {
         const int size = 1 << 16;
         var chunks = new List<int>[(Count + size - 1) / size];
-        var all = new HashSet<(float, float, float, float, bool, TrackStyle)>();
+        var all = new HashSet<Shape>();
         var result = new List<int>();
-        (float, float, float, float, bool, TrackStyle) Shape(int id, in Appearance a) =>
-            ((float)entryAngle[id], (float)exitAngle[id], a.Width, a.Length, (flags[id] & Mid) != 0, paints[a.Paint].Style);
+        Shape At(int id, in Appearance a) =>
+            new((float)entryAngle[id], (float)exitAngle[id], a.Width, a.Length, (flags[id] & Mid) != 0, paints[a.Paint].Style);
         Parallel.For(0, chunks.Length, chunk =>
         {
-            var seen = new HashSet<(float, float, float, float, bool, TrackStyle)>();
+            var seen = new HashSet<Shape>();
+            // Most floors repeat a recent shape.
+            var last = new Shape[1024];
             var ids = chunks[chunk] = new List<int>();
             int run = RunAt(chunk * size), end = Math.Min(Count, (chunk + 1) * size);
             for (int id = chunk * size; id < end && ids.Count < most; id++)
             {
                 while (run + 1 < runs.Count && runs[run + 1].First <= id) run++;
-                if (seen.Add(Shape(id, runs[run]))) ids.Add(id);
+                var shape = At(id, runs[run]);
+                ref var slot = ref last[(uint)shape.GetHashCode() >> 22];
+                if (shape.Equals(slot)) continue;
+                slot = shape;
+                if (seen.Add(shape)) ids.Add(id);
             }
         });
         foreach (var ids in chunks)
             foreach (int id in ids)
             {
                 if (result.Count == most) return result;
-                if (all.Add(Shape(id, StyleAt(id)))) result.Add(id);
+                if (all.Add(At(id, StyleAt(id)))) result.Add(id);
             }
         return result;
     }

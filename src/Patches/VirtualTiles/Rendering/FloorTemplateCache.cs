@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.Serialization;
+using HarmonyLib;
 using UnityEngine;
 
 namespace Potato;
@@ -15,6 +16,7 @@ internal sealed class FloorTemplateCache
         internal readonly Vector2[] UV0, UV1, Polygon;
         internal readonly int[] Indices;
         internal Bounds Bounds;
+        internal bool Used;
         internal bool Valid { get; private set; } = true;
         internal int Bytes => 256 + 28 * Vertices.Length + 8 * Polygon.Length + 4 * Indices.Length;
 
@@ -41,6 +43,25 @@ internal sealed class FloorTemplateCache
             if (i == 0) Bounds = new Bounds(xy, Vector3.zero);
             else Bounds.Encapsulate((Vector3)xy);
         }
+
+        // Vertices whose colours are already white. UV0.x is always .5.
+        internal void Set(int first, List<Vector2> ring, float v, bool tips, ref Vector2 min, ref Vector2 max)
+        {
+            for (int j = 0; j < ring.Count; j++)
+            {
+                var xy = ring[j];
+                int i = first + j;
+                Vertices[i] = new Vector3(xy.x, xy.y);
+                UV0[i] = new Vector2(.5f, tips && (j == 0 || j == 2) ? 1 : v);
+                UV1[i] = xy;
+                if (!float.IsFinite(xy.x) || !float.IsFinite(xy.y)) Valid = false;
+                if (xy.x < min.x) min.x = xy.x;
+                if (xy.x > max.x) max.x = xy.x;
+                if (xy.y < min.y) min.y = xy.y;
+                if (xy.y > max.y) max.y = xy.y;
+            }
+            if (!float.IsFinite(v)) Valid = false;
+        }
     }
 
     private readonly struct Key : IEquatable<Key>
@@ -60,7 +81,7 @@ internal sealed class FloorTemplateCache
     }
 
     internal const int Capacity = 16384;
-    private const int ByteLimit = 32 * 1024 * 1024, MissLimit = 32;
+    private const int ByteLimit = 48 * 1024 * 1024, MissLimit = 32;
     private readonly Dictionary<Key, LinkedListNode<(Key Key, Template Mesh)>> lookup = new(1024);
     private readonly LinkedList<(Key Key, Template Mesh)> recent = new();
     private readonly List<int> indices = new(1024);
@@ -73,19 +94,20 @@ internal sealed class FloorTemplateCache
     // Bind per generation so the installed geometry hooks run.
     private readonly FloorMesh scratch = (FloorMesh)FormatterServices.GetUninitializedObject(typeof(FloorMesh));
     private const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
-    private const BindingFlags Static = BindingFlags.NonPublic | BindingFlags.Static;
     private readonly Action<FloorMesh, float, float, float, float, int> positions =
         (Action<FloorMesh, float, float, float, float, int>)typeof(FloorMesh).GetMethod("GetPositions", Instance)
             .CreateDelegate(typeof(Action<FloorMesh, float, float, float, float, int>));
-    private static readonly FieldInfo insetFlag = typeof(FloorMesh).GetField("useFInset2", Instance);
-    private static readonly FieldInfo[] rings = Fields(Static, "mainPolygon0", "mainPolygon1", "mainPolygon2", "mainPolygon3",
+    private static readonly AccessTools.FieldRef<FloorMesh, bool> insetFlag = AccessTools.FieldRefAccess<FloorMesh, bool>("useFInset2");
+    private static readonly AccessTools.FieldRef<List<Vector2>>[] rings = Statics<List<Vector2>>("mainPolygon0", "mainPolygon1", "mainPolygon2", "mainPolygon3",
         "cwShadowPolygon0", "cwShadowPolygon1", "ccwShadowPolygon0", "ccwShadowPolygon1");
-    private static readonly FieldInfo[] connections = Fields(Static, "mainPolygon0Conn", "mainPolygon1Conn",
+    private static readonly AccessTools.FieldRef<List<int>>[] connections = Statics<List<int>>("mainPolygon0Conn", "mainPolygon1Conn",
         "mainPolygon2Conn", "cwShadowPolygonConn", "ccwShadowPolygonConn");
-    private static readonly FieldInfo[] distances = Fields(Instance, "insetDistance0", "insetDistance1", "insetDistance2");
-    private static readonly FieldInfo overlap = typeof(FloorMesh).GetField("pathOverlaps", Instance);
-    private static readonly FieldInfo spikes = typeof(FloorMesh).GetField("cornerRaysIntersectBeforeSpikes", Instance);
-    private static readonly FieldInfo diamond = typeof(FloorMesh).GetField("diamondShadowOuterVertexDistance", Static);
+    private static readonly AccessTools.FieldRef<FloorMesh, float>[] distances =
+        Array.ConvertAll(new[] { "insetDistance0", "insetDistance1", "insetDistance2" }, AccessTools.FieldRefAccess<FloorMesh, float>);
+    private static readonly AccessTools.FieldRef<FloorMesh, bool> overlap = AccessTools.FieldRefAccess<FloorMesh, bool>("pathOverlaps");
+    private static readonly AccessTools.FieldRef<FloorMesh, bool> spikes =
+        AccessTools.FieldRefAccess<FloorMesh, bool>("cornerRaysIntersectBeforeSpikes");
+    private static readonly AccessTools.FieldRef<float> diamond = Statics<float>("diamondShadowOuterVertexDistance")[0];
     private readonly List<Vector2>[] points = new List<Vector2>[8];
     private readonly Func<FloorMesh, float, float, float> corner =
         (Func<FloorMesh, float, float, float>)typeof(FloorMesh).GetMethod("SmallestAngleBetweenTwoAngles", Instance)
@@ -94,8 +116,8 @@ internal sealed class FloorTemplateCache
     internal int Epoch { get; private set; }
     internal bool Deferred { get; private set; }
 
-    private static FieldInfo[] Fields(BindingFlags flags, params string[] names) =>
-        Array.ConvertAll(names, name => typeof(FloorMesh).GetField(name, flags));
+    private static AccessTools.FieldRef<T>[] Statics<T>(params string[] names) =>
+        Array.ConvertAll(names, name => AccessTools.StaticFieldRefAccess<T>(AccessTools.Field(typeof(FloorMesh), name)));
 
     internal void BeginPass()
     {
@@ -117,12 +139,9 @@ internal sealed class FloorTemplateCache
         var key = new Key(entry, exit, width, length, curvature, sprite, hex, inset);
         if (lookup.TryGetValue(key, out var node))
         {
-            if (recent.First != node)
-            {
-                recent.Remove(node);
-                recent.AddFirst(node);
-            }
-            return node.Value.Mesh;
+            var found = node.Value.Mesh;
+            found.Used = true;
+            return found;
         }
         if (!priority && misses++ >= MissLimit)
         {
@@ -135,7 +154,16 @@ internal sealed class FloorTemplateCache
             Polygon(entry, exit, width, length, curvature, inset);
         while (lookup.Count >= Capacity || bytes + mesh.Bytes > ByteLimit)
         {
-            var old = recent.Last.Value;
+            var last = recent.Last;
+            var old = last.Value;
+            // Relinking on every hit costs a write barrier per visible floor. A used shape gets one more round instead.
+            if (old.Mesh.Used)
+            {
+                old.Mesh.Used = false;
+                recent.RemoveLast();
+                recent.AddFirst(last);
+                continue;
+            }
             lookup.Remove(old.Key);
             bytes -= old.Mesh.Bytes;
             recent.RemoveLast();
@@ -183,12 +211,12 @@ internal sealed class FloorTemplateCache
     // GetPositions replaces some of its static lists. Snapshot them synchronously on the game thread.
     private Template Polygon(float entry, float exit, float width, float length, int curvature, bool inset)
     {
-        insetFlag.SetValue(scratch, inset);
+        insetFlag(scratch) = inset;
         positions(scratch, entry * Mathf.Deg2Rad, exit * Mathf.Deg2Rad, width, length, curvature);
         int count = 0;
         for (int i = 0; i < rings.Length; i++)
         {
-            points[i] = (List<Vector2>)rings[i].GetValue(null);
+            points[i] = rings[i]();
             count += points[i].Count;
         }
         int offset = 0, connection = 0;
@@ -196,9 +224,9 @@ internal sealed class FloorTemplateCache
         {
             if (i is 0 or 1 or 2 or 4 or 6)
             {
-                var links = (List<int>)connections[connection++].GetValue(null);
+                var links = connections[connection++]();
                 Knit(offset, points[i].Count, points[i + 1].Count, links);
-                if (i == 1 && links.Count != 0 && (bool)overlap.GetValue(scratch) && !(bool)spikes.GetValue(scratch))
+                if (i == 1 && links.Count != 0 && overlap(scratch) && !spikes(scratch))
                 {
                     int start = offset + points[1].Count, last = start + points[2].Count - 1;
                     Triangle(start - 1, last, start);
@@ -209,19 +237,19 @@ internal sealed class FloorTemplateCache
             offset += points[i].Count;
         }
         var mesh = new Template(count, points[0].ToArray(), indices.ToArray(), White(count));
-        float y = 1, d = (float)diamond.GetValue(null);
+        float y = 1, d = diamond();
         int vertex = 0;
+        var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        var max = -min;
         for (int i = 0; i < points.Length; i++)
         {
-            if (i is > 0 and < 4) y -= (float)distances[i - 1].GetValue(scratch) / width;
+            if (i is > 0 and < 4) y -= distances[i - 1](scratch) / width;
             if (i >= 4) y = i % 2 == 0 ? 2 : 1;
             if (i == 6 && d > 0) y -= d;
-            for (int j = 0; j < points[i].Count; j++)
-            {
-                bool tip = i == 6 && d > 0 && (j == 0 || j == 2);
-                mesh.Set(vertex++, points[i][j], new Vector2(.5f, tip ? 1 : y));
-            }
+            mesh.Set(vertex, points[i], y, i == 6 && d > 0, ref min, ref max);
+            vertex += points[i].Count;
         }
+        if (vertex != 0) mesh.Bounds.SetMinMax(min, max);
         return mesh;
     }
 

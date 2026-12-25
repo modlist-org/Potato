@@ -73,17 +73,22 @@ internal sealed class FloorPage
 
         internal bool SameTextures(in Run s) => Base(s) && ReferenceEquals(Icon, s.Icon) && ReferenceEquals(Outline, s.Outline);
 
-        internal bool Covers(in Slot s) => Base(new Run(s, 0)) && (s.Icon is null || ReferenceEquals(Icon, s.Icon)) &&
+        // Building a Run for each slot costs five write barriers.
+        private bool Base(in Slot s) => ReferenceEquals(Main, s.Main) && ReferenceEquals(Tile, s.Tile) &&
+            ReferenceEquals(Perlin, s.Perlin);
+
+        internal bool Covers(in Slot s) => Base(s) && (s.Icon is null || ReferenceEquals(Icon, s.Icon)) &&
             (s.Outline is null || ReferenceEquals(Outline, s.Outline));
 
-        internal bool Join(in Slot s) => Join(new Run(s, 0));
+        internal bool Join(in Slot s) => Base(s) && Join(s.Icon, s.Outline);
+        internal bool Join(in Run s) => Base(s) && Join(s.Icon, s.Outline);
 
-        internal bool Join(in Run s)
+        private bool Join(Texture icon, Texture outline)
         {
-            if (!Base(s) || Icon is not null && s.Icon is not null && !ReferenceEquals(Icon, s.Icon) ||
-                Outline is not null && s.Outline is not null && !ReferenceEquals(Outline, s.Outline)) return false;
-            Icon ??= s.Icon;
-            Outline ??= s.Outline;
+            if (Icon is not null && icon is not null && !ReferenceEquals(Icon, icon) ||
+                Outline is not null && outline is not null && !ReferenceEquals(Outline, outline)) return false;
+            if (Icon is null && icon is not null) Icon = icon;
+            if (Outline is null && outline is not null) Outline = outline;
             return true;
         }
     }

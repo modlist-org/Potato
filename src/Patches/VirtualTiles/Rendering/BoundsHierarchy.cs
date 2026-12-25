@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using ADOFAI;
 using UnityEngine;
 
@@ -174,6 +175,18 @@ internal sealed class FrustumCull
         return false;
     }
 
+    // True only where Project is true for any box with this center.
+    internal bool Contains(in Vector3 c)
+    {
+        float x = c.x, y = c.y, z = c.z;
+        for (int i = 0; i < planes.Length; i++)
+        {
+            ref var p = ref planes[i];
+            if (!((double)p.x * x + (double)p.y * y + (double)p.z * z + p.w > 1e-5 * (1 + (p.w < 0 ? -p.w : p.w)))) return false;
+        }
+        return true;
+    }
+
     // Points at z = 0 whose cube of this reach is not Outside.
     internal int Near(float[] x, float[] y, int first, int end, float reach, Span<int> ids)
     {
@@ -267,7 +280,7 @@ internal sealed class BoundsHierarchy
     internal bool LodEngaged { get; private set; }
 
     internal BoundsHierarchy(VirtualFloorStore store) : this(store.Count,
-        store.SimpleBounds ? store.RenderBounds : store.GetBounds) { }
+        store.SimpleBounds ? store.RenderBounds : store.GetBounds, true) { }
 
     internal void Retime(VirtualFloorStore store)
     {
@@ -283,18 +296,18 @@ internal sealed class BoundsHierarchy
         }
     }
 
-    internal BoundsHierarchy(int count, ReadBounds read)
+    internal BoundsHierarchy(int count, ReadBounds read, bool parallel = false)
     {
         if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
         int leaves = (int)((count + (long)LeafSize - 1) / LeafSize);
         // A heap frontier contains at most one ancestor per leaf.
         heap = new Candidate[Math.Max(1, leaves)];
         nodes = new Node[Math.Max(0, leaves * 2 - 1)];
-        if (leaves != 0) Build(0, 0, count, leaves, read);
+        if (leaves != 0) Build(0, 0, count, leaves, read, parallel);
     }
 
     // Preorder: the left child always follows its parent; only the right index needs storing.
-    private void Build(int index, int start, int stop, int leaves, ReadBounds read)
+    private void Build(int index, int start, int stop, int leaves, ReadBounds read, bool parallel)
     {
         ref var n = ref nodes[index];
         n.Skip = index + 2 * leaves - 1;
@@ -316,8 +329,16 @@ internal sealed class BoundsHierarchy
         }
         int split = start + leaves / 2 * LeafSize;
         n.Right = index + 2 * (leaves / 2);
-        Build(index + 1, start, split, leaves / 2, read);
-        Build(n.Right, split, stop, leaves - leaves / 2, read);
+        int right = n.Right;
+        // The store only reads its compiled floors here.
+        if (parallel && leaves > 256)
+            Parallel.Invoke(() => Build(index + 1, start, split, leaves / 2, read, true),
+                () => Build(right, split, stop, leaves - leaves / 2, read, true));
+        else
+        {
+            Build(index + 1, start, split, leaves / 2, read, false);
+            Build(right, split, stop, leaves - leaves / 2, read, false);
+        }
         Merge(index);
     }
 

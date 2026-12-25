@@ -12,8 +12,8 @@ namespace Potato;
 
 internal sealed partial class EditorDocument
 {
-    // The editor has already projected these data-only rows. No native event may borrow
-    // an editable LevelEvent, and an editor-only position requires a different path.
+    // The editor has already projected these floors. No native event may borrow an editable
+    // LevelEvent, and an editor-only position requires a different path.
     internal bool TryPlayProjection(EditorClock clock)
     {
         if (!projected || playing || busy || current == null || Count < 10000 || current.Decorations.Count != 0 ||
@@ -21,6 +21,7 @@ internal sealed partial class EditorDocument
             lastClock.Crotchet != clock.Crotchet || lastClock.AdjustedTicks != clock.AdjustedTicks ||
             !(clock.SongPitch > 0 && clock.EffectPitch > 0) || !float.IsFinite(clock.SongPitch) ||
             !float.IsFinite(clock.EffectPitch)) return false;
+        int copies = 0;
         foreach (var page in current.Pages)
             foreach (var row in page.Rows)
             {
@@ -28,10 +29,9 @@ internal sealed partial class EditorDocument
                 if (row.Type == LevelEventType.PositionTrack)
                 {
                     if (row.Value.GetBool("editorOnly")) return false;
-                    continue;
                 }
-                if (row.Type is not (LevelEventType.SetSpeed or LevelEventType.ScaleRadius or LevelEventType.MultiPlanet
-                    or LevelEventType.Bookmark or LevelEventType.EditorComment) || row.Value.ContainsKey("bgImage")) return false;
+                // From this many events on, a full projection can reuse the saved program.
+                else if (!VirtualFloorStore.Lent(row.Value) && ++copies >= 4096) return false;
             }
         Store.UseProjectedPath(clock);
         playing = true;
@@ -42,8 +42,15 @@ internal sealed partial class EditorDocument
 
 internal sealed partial class VirtualFloorStore
 {
+    // Only the floor compiler reads these.
+    internal static bool Lent(LevelEvent e) => e.eventType is LevelEventType.SetSpeed or LevelEventType.ScaleRadius or
+        LevelEventType.MultiPlanet or LevelEventType.Bookmark or LevelEventType.EditorComment or LevelEventType.ColorTrack &&
+        !e.ContainsKey("bgImage");
+
     internal void UseProjectedPath(EditorClock clock)
     {
+        for (int i = 0; i < sources.Count; i++)
+            if (!Lent(sources[i])) sources[i] = EditorDocument.Clone(sources[i]);
         // Leave editing set: the precomputed editor bounds remain valid for this path.
         songPitch = clock.SongPitch;
         if (effectPitch != clock.EffectPitch)

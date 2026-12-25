@@ -1,4 +1,6 @@
 using System;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Property = Potato.ShaderPropertyIds;
@@ -56,7 +58,7 @@ internal sealed partial class VirtualDrawBuffers
         if (SystemInfo.maxComputeBufferInputsVertex <= 0) return false;
         InstanceMaterial = Load(ref instanceProgram, ref instanceUnavailable, FloorInstanceProgram.Bundle, "floorinstance");
         if (!InstanceMaterial) return false;
-        packedEdge ??= new Vector4[ChunkVertices];
+        shapes ??= new ulong[ChunkVertices * ShapeWords];
         return true;
     }
 
@@ -149,30 +151,34 @@ internal sealed partial class VirtualDrawBuffers
         UploadShapes(mesh);
     }
 
-    // Every template vertex is white.
-    private static readonly Color[] white = White();
-
-    private static Color[] White()
+    // One 40-byte vertex: position, white, edge UV with the record index in w, local UV.
+    private const int ShapeWords = 5;
+    private static readonly VertexAttributeDescriptor[] shapeLayout =
     {
-        var result = new Color[ChunkVertices];
-        result.AsSpan().Fill(Color.white);
-        return result;
-    }
+        new(VertexAttribute.Position, VertexAttributeFormat.Float32, 3),
+        new(VertexAttribute.Color, VertexAttributeFormat.UNorm8, 4),
+        new(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 4),
+        new(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 2)
+    };
+    private ulong[] shapes;
 
     private unsafe void AddShape(Template part, int record)
     {
         if (part == null) return;
         int n = part.Vertices.Length, m = part.Indices.Length;
-        Array.Copy(part.Vertices, 0, vertices, v, n);
-        Array.Copy(part.UV1, 0, uv1, v, n);
-        fixed (Vector2* from = part.UV0) fixed (Vector4* to = &packedEdge[v])
+        float index = record;
+        ulong white = 0xFFFFFFFFUL << 32, tail = (ulong)*(uint*)&index << 32;
+        fixed (Vector3* position = part.Vertices) fixed (Vector2* edge = part.UV0, local = part.UV1)
+        fixed (ulong* to = &shapes[v * ShapeWords])
         {
-            var tail = new Vector2(0, record);
-            ulong* source = (ulong*)from, target = (ulong*)to;
-            for (int i = 0; i < n; i++)
+            ulong* at = to;
+            for (int i = 0; i < n; i++, at += ShapeWords)
             {
-                target[2 * i] = source[i];
-                target[2 * i + 1] = *(ulong*)&tail;
+                at[0] = *(ulong*)(position + i);
+                at[1] = white | *(uint*)&position[i].z;
+                at[2] = *(ulong*)(edge + i);
+                at[3] = tail;
+                at[4] = *(ulong*)(local + i);
             }
         }
         fixed (int* from = part.Indices) fixed (int* to = &indices[ix])
@@ -187,24 +193,28 @@ internal sealed partial class VirtualDrawBuffers
         ix += m;
     }
 
-    private void UploadShapes(Mesh mesh)
+    private unsafe void UploadShapes(Mesh mesh)
     {
         mesh.Clear();
-        mesh.SetVertices(vertices, 0, v, MeshUpdateFlags.DontRecalculateBounds);
-        mesh.SetColors(white, 0, v);
-        mesh.SetUVs(0, packedEdge, 0, v);
-        mesh.SetUVs(1, uv1, 0, v);
+        mesh.SetVertexBufferParams(v, shapeLayout);
         mesh.SetIndexBufferParams(ix, IndexFormat.UInt32);
+        // The array overloads inspect the element type through reflection on every call.
+        fixed (ulong* first = shapes)
+            if (v > 0)
+                mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(first, v, Allocator.None),
+                    0, 0, v, 0, Quiet);
         mesh.SetIndexBufferData(indices, 0, 0, ix, Quiet);
         Uploads++;
         IndexUploads++;
         FloorGpuStats.Rebuilds++;
         FloorGpuStats.VertexUploads++;
         FloorGpuStats.IndexUploads++;
-        FloorGpuStats.VertexBytes += (long)v * (12 + 16 + 16 + 8);
+        FloorGpuStats.VertexBytes += (long)v * ShapeWords * 8;
         FloorGpuStats.IndexBytes += (long)ix * 4;
         v = ix = 0;
     }
+
+    private unsafe struct ShapeVertex { internal fixed ulong Words[ShapeWords]; }
 
     internal void Submit(FloorPage page)
     {

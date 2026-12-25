@@ -229,7 +229,14 @@ internal sealed partial class EditorSession
         Application.onBeforeRender -= Collect;
         GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
         // Allocating during a sliced collection would make it finish in one go.
-        if (!busy) (Current?.Document as EditorDocument)?.BuildRows();
+        if (!busy) Current?.PrepareAhead();
+    }
+
+    // The chart is on screen. Do what the first Play would wait for.
+    private void PrepareAhead()
+    {
+        (Document as EditorDocument)?.BuildRows();
+        if (Stage == EditorStage.Editing) (View as EditorView)?.WarmAhead();
     }
 
     private static IEnumerator Open(scnEditor editor, string path, bool create)
@@ -286,7 +293,7 @@ internal sealed partial class EditorSession
             candidate.extracted = null; // The extracted chart is now the live asset directory.
             success = true;
             if (route == OpenRoute.Stock) candidate.Dispose();
-            else if (GarbageCollector.GCMode != GarbageCollector.Mode.Disabled) (candidate.Document as EditorDocument)?.BuildRows();
+            else if (GarbageCollector.GCMode != GarbageCollector.Mode.Disabled) candidate.PrepareAhead();
         }
         finally
         {

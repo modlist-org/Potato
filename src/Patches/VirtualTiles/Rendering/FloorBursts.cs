@@ -1,5 +1,8 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Threading.Tasks;
 using ADOFAI;
 using UnityEngine;
 using State = Potato.VirtualDrawBuffers.State;
@@ -45,17 +48,70 @@ internal sealed partial class VirtualFloorRenderer
         for (int i = 0; i < (shapes?.Count ?? count); i++)
         {
             int id = shapes?[i] ?? i;
-            store.Read(id, out var floor);
-            var style = store.InitialStyle(id);
-            Dimensions(size, floor, style, out float width, out float length);
-            if (!(width > 0 && length > 0) || !float.IsFinite(width + length)) continue;
-            var mesh = BodyTemplate(floor, style, width, length, true);
+            var mesh = WarmShape(templates, id, size, out float width, out float length);
+            if (mesh == null) continue;
             // Emit replaces a broken shape by a square.
             far = Math.Max(far, mesh.Valid ? Reach(mesh.Bounds, Matrix4x4.identity) : 2 * (Math.Max(width, length) + .11f));
         }
         radius = shapes != null && shapes.Count < FloorTemplateCache.Capacity && float.IsFinite(far) ? far * 1.001f + .01f : 0;
         radiusEpoch = templates.Epoch;
         radiusSize = size;
+    }
+
+    private Template WarmShape(FloorTemplateCache cache, int id, Vector2 size, out float width, out float length)
+    {
+        store.Read(id, out var floor);
+        var style = store.InitialStyle(id);
+        Dimensions(size, floor, style, out width, out length);
+        return width > 0 && length > 0 && float.IsFinite(width + length) ? BodyTemplate(cache, floor, style, width, length, true) : null;
+    }
+
+    // Shapes for the next Play in the open editor. A Play borrows them, and its end returns them.
+    private static FloorTemplateCache warmed;
+
+    // Another mod's geometry can change without a trace in the cache, so such shapes never outlive their attempt.
+    private static bool StockShapes() => Array.TrueForAll(typeof(FloorMesh).GetMethods(BindingFlags.Instance | BindingFlags.Static |
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly), RenderGuard.Exclusive);
+
+    private static FloorTemplateCache TakeWarmed()
+    {
+        var result = warmed;
+        warmed = null;
+        return result != null && StockShapes() ? result : new FloorTemplateCache();
+    }
+
+    private void KeepWarmed()
+    {
+        if (editor != null) warmed = null;
+        else if (templates != null) warmed = EditorSession.Current != null ? templates : null;
+    }
+
+    // Builds the shapes that WarmShapes needs, a few milliseconds a frame, while the editor is idle.
+    internal IEnumerator WarmAhead()
+    {
+        if (warmed != null || !StockShapes()) yield break;
+        var source = store;
+        var search = Task.Run(() =>
+        {
+            // An edit can change the store meanwhile. Play finds its own shapes, so a wrong list only costs time.
+            try { return source.StaticTrack ? null : source.Shapes(FloorTemplateCache.Capacity); }
+            catch (Exception) { return null; }
+        });
+        while (!search.IsCompleted) yield return null;
+        if (search.Result == null || warmed != null || store != source) yield break;
+        var cache = warmed = new FloorTemplateCache();
+        cache.BeginPass();
+        var size = ADOBase.controller.baseFloorDimensions;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        foreach (int id in search.Result)
+        {
+            if (id >= source.Count) yield break;
+            WarmShape(cache, id, size, out _, out _);
+            if (watch.ElapsedMilliseconds < 4) continue;
+            yield return null;
+            if (warmed != cache || store != source) yield break;
+            watch.Restart();
+        }
     }
 
     private static float Reach(in Bounds bounds, in Matrix4x4 local)
@@ -150,7 +206,7 @@ internal sealed partial class VirtualFloorRenderer
         if (!mesh.Valid) return false;
         var matrix = Transform(pose);
         bool body = Box(mesh.Bounds, matrix, out var center, out var extent) &&
-            tree.Frustum.Project(new Bounds(center, 2 * extent), out _);
+            (tree.Frustum.Contains(center) || tree.Frustum.Project(new Bounds(center, 2 * extent), out _));
         bool light = top.Mesh != null && Visible(top.Layer) && (VirtualTileRuntime.Pool == null || lastStyle == TileFlashStyle.AlwaysOn ||
             lastStyle != TileFlashStyle.AlwaysBlack && Lit(id)) && !LightPacked(id);
         Matrix4x4 glow = default;
@@ -159,7 +215,7 @@ internal sealed partial class VirtualFloorRenderer
         {
             glow = matrix * top.Local;
             light = Box(top.Mesh.Bounds, glow, out glowCenter, out glowExtent) &&
-                tree.Frustum.Project(new Bounds(glowCenter, 2 * glowExtent), out _);
+                (tree.Frustum.Contains(glowCenter) || tree.Frustum.Project(new Bounds(glowCenter, 2 * glowExtent), out _));
         }
         var color = LightColor(pose.Opacity, pose.Glow);
         if (top.Mesh != null)
