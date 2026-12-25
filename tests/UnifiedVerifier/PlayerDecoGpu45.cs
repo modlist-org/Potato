@@ -492,6 +492,102 @@ public static partial class PlayerCheck
         Log($"gated filter uniforms: {images} images, 0 differ PASS");
     }
 
+    // A joined pair must match the separate filters, both when the last output is a third image and when Unity passes
+    // the first source again. Every draw shares one frame, so this also covers a new plan after each of the two.
+    // The self-test may reject programs on this GPU. Without the shared one there is nothing to check. Without Sharpen's,
+    // its pair must stay separate and still match.
+    static IEnumerator FusedPairs45()
+    {
+        if (!FilterFusion.Ready)
+        {
+            Log("fused filter pairs SKIPPED: no usable program on " + SystemInfo.graphicsDeviceType);
+            yield break;
+        }
+        // Program 2 joins Sharpen with the next filters.
+        bool sharpens = ((Material[])AccessTools.Field(typeof(FilterFusion), "programs").GetValue(null))[2];
+        int joined = 0, separate = 0;
+        var ready = AccessTools.PropertySetter(typeof(FilterFusion), "Ready");
+        var deferred = AccessTools.Field(typeof(FilterFusion), "deferred");
+        var camera = scrCamera.instance.camobj;
+        var host = camera.gameObject;
+        var target = camera.targetTexture;
+        var rect = camera.rect;
+        var others = host.GetComponents<MonoBehaviour>().Where(e => e && e.enabled &&
+            AccessTools.Method(e.GetType(), "OnRenderImage") != null).ToArray();
+        var effects = new MonoBehaviour[] { host.AddComponent<CameraFilterPackLegacy_Film_Grain>(),
+            host.AddComponent<CameraFilterPackLegacy_Sharpen_Sharpen>(), host.AddComponent<CameraFilterPackLegacy_Color_Contrast>(),
+            host.AddComponent<CameraFilterPackLegacy_Film_Grain>() };
+        RenderTexture noise = null, a = null, b = null, c = null;
+        try
+        {
+            // Start finds the shaders.
+            yield return null;
+            ((CameraFilterPackLegacy_Film_Grain)effects[0]).Value = 11.9f;
+            ((CameraFilterPackLegacy_Film_Grain)effects[3]).Value = -31.3f;
+            var sharpen = (CameraFilterPackLegacy_Sharpen_Sharpen)effects[1];
+            (sharpen.Value, sharpen.Value2) = (4, 1);
+            ((CameraFilterPackLegacy_Color_Contrast)effects[2]).Contrast = 1.43f;
+            foreach (var effect in others) effect.enabled = false;
+            noise = Noise45(320, 180, 7);
+            a = new RenderTexture(320, 180, 0, RenderTextureFormat.ARGB32);
+            b = new RenderTexture(320, 180, 0, RenderTextureFormat.ARGB32);
+            c = new RenderTexture(320, 180, 0, RenderTextureFormat.ARGB32);
+            camera.rect = new Rect(0, 0, 1, 1);
+            camera.targetTexture = a;
+
+            (byte[] First, byte[] Last, float[] Times) Draw(MonoBehaviour[] pair, bool fused, bool joins, bool alias)
+            {
+                ready.Invoke(null, new object[] { fused });
+                Graphics.Blit(noise, a);
+                Graphics.Blit(Texture2D.whiteTexture, b);
+                Graphics.Blit(Texture2D.whiteTexture, c);
+                var last = alias ? a : c;
+                foreach (var effect in pair) AccessTools.Field(effect.GetType(), "TimeX").SetValue(effect, 37.77f);
+                void Pass(MonoBehaviour effect, RenderTexture source, RenderTexture output)
+                {
+                    // Unity binds the output before each effect.
+                    RenderTexture.active = output;
+                    FilterGpuPassModule.Render(effect.GetType()).Invoke(effect, new object[] { source, output });
+                }
+                Pass(pair[0], a, b);
+                Check(!fused || ReferenceEquals(deferred.GetValue(null), joins ? a : null), $"{pair[0].GetType().Name} deferral, joins={joins}");
+                Pass(pair[1], b, last);
+                return (Pixels45(b), Pixels45(last), pair.Select(e => Field<float>(e, "TimeX")).ToArray());
+            }
+
+            foreach (var (first, second) in new[] { (0, 2), (1, 2), (2, 3) })
+            {
+                var pair = new[] { effects[first], effects[second] };
+                foreach (var effect in effects) effect.enabled = pair.Contains(effect);
+                bool joins = first != 1 || sharpens;
+                if (joins) joined++;
+                else separate++;
+                var want = Draw(pair, false, false, false);
+                foreach (bool alias in new[] { true, false, true })
+                {
+                    var got = Draw(pair, true, joins, alias);
+                    string name = $"{pair[0].GetType().Name} + {pair[1].GetType().Name} alias={alias}";
+                    Check(got.Last.SequenceEqual(want.Last), name + " pixels");
+                    Check(got.Times.SequenceEqual(want.Times), name + " time");
+                    // The first filter has its own pass unless the pair is drawn as one.
+                    Check(alias || !joins ? got.First.SequenceEqual(want.First) : got.First.All(v => v == 255), name + " first pass");
+                }
+            }
+        }
+        finally
+        {
+            RenderTexture.active = null;
+            ready.Invoke(null, new object[] { true });
+            camera.targetTexture = target;
+            camera.rect = rect;
+            foreach (var effect in effects) UnityEngine.Object.DestroyImmediate(effect);
+            foreach (var effect in others) if (effect) effect.enabled = true;
+            foreach (var image in new[] { noise, a, b, c }) if (image) UnityEngine.Object.DestroyImmediate(image);
+            FilterFusion.Forget();
+        }
+        Log($"fused filter pairs, separate and shared output: {joined} joined, {separate} without a program PASS");
+    }
+
     static void Masks45()
     {
         var composite = AccessTools.Method(typeof(AlphaMaskObbZeroAllocModule), "Composite");
@@ -707,6 +803,8 @@ public static partial class PlayerCheck
             Masks45();
             var filters = Filters45();
             while (filters.MoveNext()) yield return filters.Current;
+            var pairs = FusedPairs45();
+            while (pairs.MoveNext()) yield return pairs.Current;
             // Different sizes recreate and resize every page, buffer and material.
             foreach (bool legacy in new[] { true, false })
                 foreach (int count in new[] { 3, 420, 37, 1500 })

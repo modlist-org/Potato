@@ -192,6 +192,15 @@ internal static class FilterFusion
             case Role.Finish:
                 var source = deferred;
                 deferred = null;
+                // With no other effects, Unity can pass the first source as the last output. A pass must not read the image
+                // it draws to, so draw only the first filter, into its own output, and leave this one to the game.
+                // A null output is the camera's own target.
+                if (ReferenceEquals(source, __1 ? __1 : camera.targetTexture))
+                {
+                    passes[index - 1].End = index;
+                    Submit(index - 1, source, __0);
+                    return true;
+                }
                 Submit(index - 1, source, __1);
                 break;
             case Role.Skip: break;
