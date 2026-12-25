@@ -45,6 +45,11 @@ static partial class Program
         mono_add_internal_call("UnityEngine.Texture2D::get_isReadable_Injected", Readable);
         mono_add_internal_call("UnityEngine.Texture::GetDataWidth_Injected", Dimension);
         mono_add_internal_call("UnityEngine.Texture::GetDataHeight_Injected", Dimension);
+        if (args.Contains("png"))
+        {
+            VirtualFixture.PngChecks();
+            return;
+        }
         var settings = new PotatoSettings();
         bool SkipScan(string text) => PatchRegistry.NoFreeRoam(
             new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)));

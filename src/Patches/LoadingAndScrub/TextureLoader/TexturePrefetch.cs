@@ -15,7 +15,8 @@ namespace Potato;
 // Loads a chart's images before the game asks for them. Workers fill the memory of real textures, from the disk cache or
 // by decoding the file, and the main thread uploads each one as it completes. LoadTexture then returns the finished
 // texture. Images that no decoder here takes go through the game's own LoadTexture in the main thread's idle time.
-// Linux decodes with its own libpng and libturbojpeg. Windows and macOS have neither, and use the managed decoders.
+// Linux decodes with its own libpng and libturbojpeg. Windows and macOS have neither, and use the managed decoders,
+// on macOS with the system's libz for the checksums and compressed data of PNG files.
 internal sealed class TexturePrefetch
 {
     private static TexturePrefetch current;
@@ -633,8 +634,13 @@ internal sealed class TexturePrefetch
             finally { tjDestroy(handle); }
         }
 
+        // The file may have changed since Probe read its header. Only these bytes count, and Inflate walks the same chunks.
         private bool Standard()
         {
+            if (Count < 45 || Big(Bytes, 0) != unchecked((int)0x89504e47) || Big(Bytes, 4) != 0x0d0a1a0a ||
+                Big(Bytes, 8) != 13 || Big(Bytes, 12) != 0x49484452 || Big(Bytes, 16) != Width || Big(Bytes, 20) != Height ||
+                Bytes[24] != (Deep ? 16 : 8) || Bytes[25] != (Channels == 3 ? 2 : 6) || Bytes[26] != 0 || Bytes[27] != 0 ||
+                Bytes[28] != (Profile >> 7 & 1)) return false;
             int profile = Profile;
             for (int p = 33; p <= Count - 12;)
             {
@@ -749,8 +755,14 @@ internal sealed class TexturePrefetch
             return table;
         }
 
-        private bool Checksum(int chunk, int length)
+        private unsafe bool Checksum(int chunk, int length)
         {
+            if (Zlib.Available)
+                try
+                {
+                    fixed (byte* data = Bytes) return Zlib.Crc(data + chunk + 4, length + 4) == (uint)Big(Bytes, chunk + 8 + length);
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { Zlib.Available = false; }
             uint c = uint.MaxValue;
             for (int i = chunk + 4, end = chunk + 8 + length; i < end; i++) c = crcs[(byte)(c ^ Bytes[i])] ^ (c >> 8);
             return ~c == (uint)Big(Bytes, chunk + 8 + length);
@@ -759,23 +771,46 @@ internal sealed class TexturePrefetch
         // False leaves a damaged or unusual file to the stock decoder. Standard has checked the chunk lengths.
         private unsafe bool Inflate()
         {
-            var packed = new MemoryStream(Count);
+            int size = 0;
             bool ended = false;
             for (int p = 8, n; p < Count; p += 12 + n)
             {
                 n = Big(Bytes, p);
                 bool data = Big(Bytes, p + 4) == 0x49444154;
                 if (!Checksum(p, n) || data && ended) return false;
-                if (data) packed.Write(Bytes, p + 8, n);
-                else ended = packed.Length != 0;
+                if (data) size += n;
+                else ended = size != 0;
             }
-            int size = (int)packed.Length;
+            if (Zlib.Available && size >= 7)
+                try
+                {
+                    fixed (byte* data = Bytes)
+                    {
+                        using var stream = new Zlib(data, Count);
+                        if (Rows(stream.Read, false, out _) && stream.Finished()) return true;
+                    }
+                    // The managed path below has the last word on a stream that libz refuses.
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { Zlib.Available = false; }
+            var packed = new MemoryStream(size);
+            for (int p = 8, n; p < Count; p += 12 + n)
+            {
+                n = Big(Bytes, p);
+                if (Big(Bytes, p + 4) == 0x49444154) packed.Write(Bytes, p + 8, n);
+            }
             var zlib = packed.GetBuffer();
             if (size < 7 || (zlib[0] & 15) != 8 || zlib[0] >> 4 > 7 || (zlib[0] << 8 | zlib[1]) % 31 != 0 || (zlib[1] & 32) != 0) return false;
+            using var input = new DeflateStream(new MemoryStream(zlib, 2, size - 6), CompressionMode.Decompress);
+            return Rows(input.Read, true, out uint sum) && input.Read(new byte[1], 0, 1) == 0 && sum == (uint)Big(zlib, size - 4);
+        }
+
+        // Reads and stores every row. The sum is Adler-32 of the rows, or 1 without checking.
+        private unsafe bool Rows(Func<byte[], int, int, int> read, bool check, out uint sum)
+        {
             int bpp = Channels * (Deep ? 2 : 1), wide = Size / Height;
             byte[] row = new byte[Width * bpp + 1], above = new byte[Width * bpp + 1];
             uint a = 1, b = 0;
-            using var input = new DeflateStream(new MemoryStream(zlib, 2, size - 6), CompressionMode.Decompress);
+            sum = 1;
             foreach (var (left, top, across, down) in (Profile & 128) != 0 ? interlaced : whole)
             {
                 int count = (Width - left + across - 1) / across, stride = count * bpp;
@@ -785,13 +820,13 @@ internal sealed class TexturePrefetch
                 {
                     for (int pos = 0; pos <= stride;)
                     {
-                        int n = input.Read(row, pos, stride + 1 - pos);
+                        int n = read(row, pos, stride + 1 - pos);
                         if (n <= 0) return false;
                         pos += n;
                     }
                     fixed (byte* line = row, before = above)
                     {
-                        for (int i = 0; i <= stride;)
+                        for (int i = 0; check && i <= stride;)
                         {
                             // The most bytes whose sums fit 32 bits.
                             for (int end = Math.Min(i + 5552, stride + 1); i < end; i++) b += a += line[i];
@@ -806,7 +841,8 @@ internal sealed class TexturePrefetch
                     (row, above) = (above, row);
                 }
             }
-            return input.Read(row, 0, 1) == 0 && (b << 16 | a) == (uint)Big(zlib, size - 4);
+            sum = b << 16 | a;
+            return true;
         }
 
         private static readonly (int Left, int Top, int Across, int Down)[] whole = { (0, 0, 1, 1) },
