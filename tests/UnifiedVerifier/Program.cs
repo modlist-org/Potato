@@ -88,6 +88,7 @@ static partial class Program
         VirtualFixture.Synthetic();
         Verify41();
         Verify43();
+        TextureBounds.Check();
         Verify40();
         VirtualFixture.EditorChecks();
         FreeRoamCells.Check();
