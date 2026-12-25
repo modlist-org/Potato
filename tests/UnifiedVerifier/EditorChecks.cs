@@ -110,7 +110,7 @@ internal sealed partial class VirtualFixture
             Versions(path, Path.Combine(dir, "legacy.adofai"), Decode);
             Boundary(path);
             AuditEdits(path, save);
-            SeedbeanDocument(dir);
+            if (!Without("SeedbeanChart", "Seedbean document, save, first pick, edits and undo")) SeedbeanDocument(dir);
             Extension(h, path, Path.Combine(dir, "extension.adofai"));
         }
         finally { h.UnpatchAll(h.Id); Directory.Delete(dir, true); }

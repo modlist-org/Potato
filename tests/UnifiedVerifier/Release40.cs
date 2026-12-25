@@ -169,20 +169,70 @@ static partial class Program
     [DllImport("libc")] static extern IntPtr read(int fd, byte[] data, IntPtr size);
     [DllImport("libc")] static extern int close(int fd);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct Kevent { public IntPtr Id; public short Filter; public ushort Flags; public uint Notes; public IntPtr Data, User; }
+    [DllImport("libc")] static extern int kqueue();
+    [DllImport("libc")] static extern int open(string path, int flags);
+    [DllImport("libc")] static extern int kevent(int queue, [In] Kevent[] changes, int count, [In, Out] Kevent[] events, int room, [In] long[] timeout);
+
+    // True only when one rename over path replaced the file that was there.
+    // macOS reports that as a delete. An unlink also reports a link change, and a write in place reports neither.
+    static bool RenamedOver(string path, Action replace)
+    {
+        const short vnode = -4;
+        const ushort add = 1;
+        const uint delete = 1, link = 0x10, rename = 0x20;
+        var now = new long[2];
+        int queue = kqueue(), fd = open(path, 0x8000); // O_EVTONLY
+        try
+        {
+            var e = new[] { new Kevent { Id = (IntPtr)fd, Filter = vnode, Flags = add, Notes = delete | link | rename } };
+            Require(queue >= 0 && fd >= 0 && kevent(queue, e, 1, null, 0, now) == 0, "cache watch");
+            replace();
+            int count = kevent(queue, null, 0, e, 1, now);
+            Require(count >= 0, "cache events");
+            return count == 1 && e[0].Notes == delete;
+        }
+        finally
+        {
+            if (fd >= 0) close(fd);
+            if (queue >= 0) close(queue);
+        }
+    }
+
+    // The event difference is undocumented, so prove it on this system before relying on it.
+    static void RenameControls()
+    {
+        string path = Path.GetTempFileName(), next = path + ".next";
+        try
+        {
+            void Next() => File.WriteAllText(next, "next");
+            Next();
+            Require(RenamedOver(path, () => File.Replace(next, path, null, true)), "control: rename not recognized");
+            Next();
+            Require(!RenamedOver(path, () => { File.Delete(path); File.Move(next, path); }), "control: delete + move not observed");
+            Require(!RenamedOver(path, () => File.WriteAllText(path, "written")), "control: write in place not observed");
+            Require(!RenamedOver(path, () => { }), "control: missing publication not observed");
+        }
+        finally { File.Delete(path); File.Delete(next); }
+    }
+
     static void AtomicCache(ChartBinaryCache cache, string bin)
     {
-        // Linux reports delete + move separately, even when the reader misses the gap.
+        // Linux reports delete + move separately, even when the reader misses the gap. macOS uses RenamedOver.
         const int movedTo = 0x80, delete = 0x200, repeats = 128;
         string directory = Path.GetDirectoryName(bin), name = Path.GetFileName(bin);
         var publish = (Action<byte[], int>)AccessTools.Method(typeof(ChartBinaryCache), "Publish")
             .CreateDelegate(typeof(Action<byte[], int>), cache);
         var bytes = File.ReadAllBytes(bin);
-        int fd = inotify_init1(0x800); // O_NONBLOCK
-        Require(fd >= 0, "inotify");
+        bool mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
+        if (mac) RenameControls();
+        int fd = mac ? -1 : inotify_init1(0x800); // O_NONBLOCK
+        Require(mac || fd >= 0, "inotify");
         try
         {
-            Require(inotify_add_watch(fd, directory, movedTo | delete) >= 0, "cache watch");
-            int reads = 0, done = 0;
+            Require(mac || inotify_add_watch(fd, directory, movedTo | delete) >= 0, "cache watch");
+            int reads = 0, done = 0, moves = 0;
             var reader = Task.Run(() =>
             {
                 while (Volatile.Read(ref done) == 0)
@@ -195,17 +245,19 @@ static partial class Program
             try
             {
                 Require(SpinWait.SpinUntil(() => Volatile.Read(ref reads) > 0 || reader.IsCompleted, 5000), "reader startup");
-                for (int i = 0; i < repeats; i++) publish(bytes, bytes.Length - sizeof(ulong));
+                void Publish() => publish(bytes, bytes.Length - sizeof(ulong));
+                for (int i = 0; i < repeats; i++)
+                    if (!mac) Publish();
+                    else if (RenamedOver(bin, Publish)) moves++;
             }
             finally
             {
                 Volatile.Write(ref done, 1);
                 reader.GetAwaiter().GetResult();
             }
-            int moves = 0;
             var data = new byte[16384];
             int length;
-            while ((length = (int)read(fd, data, (IntPtr)data.Length)) > 0)
+            while (!mac && (length = (int)read(fd, data, (IntPtr)data.Length)) > 0)
             {
                 for (int i = 0; i < length; )
                 {
@@ -222,6 +274,6 @@ static partial class Program
                 $"cache replacements {moves}, reads {reads}, or leftover files");
             Console.WriteLine($"#37 cache {moves} atomic replacements, {reads} reads, 0 deletes/misses/leftovers PASS");
         }
-        finally { close(fd); }
+        finally { if (fd >= 0) close(fd); }
     }
 }
