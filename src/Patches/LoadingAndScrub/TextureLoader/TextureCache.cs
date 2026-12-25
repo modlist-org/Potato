@@ -15,10 +15,12 @@ internal static unsafe class TextureCache
     internal const int Block = 3 << 20;
     private const ulong Magic = 0x3130584554544f50;
     private static readonly object gate = new();
-    private static readonly HashSet<string> used = new(StringComparer.Ordinal);
+    // The newest load that found or wrote each entry.
+    private static readonly Dictionary<string, int> used = new(StringComparer.Ordinal);
     private static string directory, version;
     private static bool opened;
     internal static bool Enabled => directory != null;
+    internal static int Load { get; private set; }
 
     internal sealed class Entry
     {
@@ -33,7 +35,7 @@ internal static unsafe class TextureCache
     // Main thread, at the start of a load.
     internal static void Open()
     {
-        lock (gate) used.Clear();
+        lock (gate) Load++;
         if (opened) return;
         opened = true;
         try
@@ -56,6 +58,19 @@ internal static unsafe class TextureCache
         ulong hash = 14695981039346656037;
         foreach (char c in $"{path}\n{length}\n{time}\n{version}") hash = (hash ^ c) * 1099511628211;
         return Path.Combine(directory, hash.ToString("x16") + ".tex");
+    }
+
+    private static void Use(string name, int load)
+    {
+        lock (gate)
+            if (!used.TryGetValue(name, out int last) || last < load) used[name] = load;
+    }
+
+    // A later load already has this image on disk.
+    internal static bool Superseded(TexturePrefetch.Image image)
+    {
+        if (directory == null) return true;
+        lock (gate) return used.TryGetValue(Name(image.Path, image.Length, image.Time), out int last) && last > image.Load;
     }
 
     internal static Entry Find(string path, long length, long time)
@@ -94,7 +109,7 @@ internal static unsafe class TextureCache
                 for (int i = 0; i < count; at += entry.Sizes[i++]) entry.Offsets[i] = at;
                 if (at != file.Length) return null;
             }
-            lock (gate) used.Add(name);
+            Use(name, Load);
             // The write time orders entries for removal.
             try { File.SetLastWriteTimeUtc(name, DateTime.UtcNow); }
             catch (Exception) { }
@@ -123,9 +138,10 @@ internal static unsafe class TextureCache
                 PixelCodec.Unpack(source, packed, (byte*)pixels + start, (int)Math.Min(Block, size - start));
     }
 
-    internal static void Write(string path, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
+    // False when the cache has no room left for this load, or no longer works.
+    internal static bool Write(int load, string path, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
     {
-        if (directory == null) return;
+        if (directory == null) return false;
         string name = Name(path, length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -169,9 +185,14 @@ internal static unsafe class TextureCache
                 }
                 output.Write(header);
             }
-            if (Trim(new FileInfo(temporary).Length)) File.Move(temporary, name);
-            else File.Delete(temporary);
-            lock (gate) used.Add(name);
+            if (!Trim(new FileInfo(temporary).Length, load))
+            {
+                File.Delete(temporary);
+                return false;
+            }
+            File.Move(temporary, name);
+            Use(name, load);
+            return true;
         }
         catch (Exception ex)
         {
@@ -179,23 +200,41 @@ internal static unsafe class TextureCache
             Main.Warn($"Decoded images are no longer kept on disk: {ex.Message}");
             try { File.Delete(temporary); }
             catch (Exception) { }
+            return false;
         }
     }
 
-    // Removes the entries unused for longest. Images of the current chart stay, or a chart above the cap would replace
-    // its own entries on every load.
-    private static bool Trim(long added)
+    // Removes the entries unused for longest. Images of this load and later ones stay, or a chart above the cap would
+    // replace its own entries on every load. Nothing makes room for an entry that cannot fit beside them.
+    private static bool Trim(long added, int load)
     {
         var files = new DirectoryInfo(directory).GetFiles("*.tex");
-        long total = added;
-        foreach (var file in files) total += file.Length;
-        if (total <= Cap) return true;
-        Array.Sort(files, (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+        long total = 0, kept = 0;
+        var old = new List<FileInfo>();
         foreach (var file in files)
         {
-            lock (gate) if (used.Contains(file.FullName)) continue;
+            // Reads the file system, so not under the lock a new load takes.
+            long size = file.Length;
+            total += size;
+            bool keep;
+            lock (gate) keep = used.TryGetValue(file.FullName, out int last) && last >= load;
+            if (keep) kept += size;
+            else old.Add(file);
+        }
+        bool fits = kept + added <= Cap;
+        if (fits) total += added;
+        if (total <= Cap) return fits;
+        old.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+        foreach (var file in old)
+        {
+            // A load that just started may have found it.
+            lock (gate)
+            {
+                if (used.TryGetValue(file.FullName, out int last) && last >= load) continue;
+                used.Remove(file.FullName);
+            }
             file.Delete();
-            if ((total -= file.Length) <= Cap) return true;
+            if ((total -= file.Length) <= Cap) return fits;
         }
         return false;
     }

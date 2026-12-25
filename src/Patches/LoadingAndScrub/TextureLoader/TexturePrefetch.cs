@@ -494,6 +494,8 @@ internal sealed class TexturePrefetch
     {
         internal string Path;
         internal TexturePrefetch Owner;
+        // The load that queued it for the disk cache.
+        internal int Load;
         internal Texture2D Texture;
         internal TextureCache.Entry Cached;
         internal Step Step;
