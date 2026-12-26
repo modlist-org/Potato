@@ -306,7 +306,11 @@ internal sealed partial class DecoStore
                 var native = manager.allDecorations[index];
                 // Recreating a planet object at (0,0) spawns world-space core particles before it moves.
                 if (native is scrObjectDecoration { objectType: ObjectDecorationType.Planet, planetRenderer.coreParticles: { } core } && core)
+                {
+                    var main = core.main;
+                    main.playOnAwake = false;
                     core.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                }
                 state = new DecoState { Source = state.Source, Native = native };
             }
             store.prepared = preparing;

@@ -523,6 +523,7 @@ internal sealed partial class EditorSession
         finally
         {
             ADOBase.controller.paused = true;
+            Time.timeScale = 0f;
             ADOBase.conductor.gameObject.SetActive(false);
             // Setup callbacks can restore temporary floor changes while the old proxies are still pinned.
             try { Configure(); }
