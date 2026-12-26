@@ -303,7 +303,11 @@ internal sealed partial class DecoStore
                 manager.CreateDecoration(state.Source, out _);
                 if (manager.allDecorations.Count != index + 1)
                     throw new InvalidOperationException($"Unexpected decoration count at {id}");
-                state = new DecoState { Source = state.Source, Native = manager.allDecorations[index] };
+                var native = manager.allDecorations[index];
+                // Recreating a planet object at (0,0) spawns world-space core particles before it moves.
+                if (native is scrObjectDecoration { objectType: ObjectDecorationType.Planet, planetRenderer.coreParticles: { } core } && core)
+                    core.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                state = new DecoState { Source = state.Source, Native = native };
             }
             store.prepared = preparing;
             Current = store;
