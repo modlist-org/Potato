@@ -112,6 +112,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         indexedCount = -1;
         cursor = -1;
         applied = Array.Empty<Applied>();
+        StopRows();
+        restless.Clear();
         classified = allowStatic = false;
         detectors.Clear();
         images.Clear();
@@ -150,6 +152,10 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         foreach (var name in new[] { "SetVisible", "SetTile", "SetDepth", "SetMaskingType", "SetMaskingTarget",
             "SetBlendMode", "SetTextureScaleMultiplier", "OnDestroy" })
             Prefix(typeof(scrVisualDecoration), name, nameof(Dirty));
+        Prefix(typeof(scrObjectDecoration), "SetVisible", nameof(Wake));
+        Prefix(typeof(scrTextDecoration), "SetVisible", nameof(Wake));
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(ADOFAI.FloorFX.ffxSetParticlePlus), "StartEffect", new[] { typeof(scrPlanet) }),
+            postfix: Patch(nameof(StopRows)));
         foreach (var method in AccessTools.GetDeclaredMethods(typeof(scrVisualDecoration)))
             if (method.Name is "SetSprite" or "SetMaskingDepth") harmony.Patch(method, prefix: Patch(nameof(Dirty)));
         Prefix(typeof(scrVisualDecoration), "UpdateShader", nameof(Shader));
@@ -562,6 +568,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static bool UpdateDetectors(scrDecorationManager __instance)
     {
+        IdleScripts.TickParticles();
         if (!RenderGuard.Playing) return true;
         var all = __instance.allDecorations;
         if (owner != __instance || indexedCount != all.Count)
@@ -609,6 +616,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static void Dirty(scrDecoration __instance)
     {
+        Wake(__instance);
         if (__instance is not scrVisualDecoration image) return;
         if (empty.Count != 0 && empty.TryGetValue(image, out var suppressed))
         {
@@ -622,6 +630,13 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     private static void Move(ffxMoveDecorationsPlus __instance)
     {
+        // Its tween writes the parallax fields without a setter.
+        if (__instance.parallaxUsed && __instance.decManager)
+            foreach (var d in __instance.decManager.GetTaggedDecorations(__instance.targetTags))
+            {
+                restless.Add(d);
+                Wake(d);
+            }
         if (!Gameplay) return;
         foreach (var tag in __instance.targetTags)
         {
@@ -640,7 +655,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         else
         {
             if (applied.Length != __instance.allDecorations.Count) applied = new Applied[__instance.allDecorations.Count];
-            cameraPosition = ADOBase.controller.camy.transform.position;
+            WatchCamera(ADOBase.controller.camy);
         }
         legacy = gameplay && Gameplay && ADOBase.controller.disableV15Features &&
             string.IsNullOrEmpty(ADOBase.customLevel.levelData.miscSettings.GetString("customClass"));
@@ -707,8 +722,15 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     private static IEnumerable<CodeInstruction> Logic(IEnumerable<CodeInstruction> instructions)
     {
         var update = AccessTools.DeclaredMethod(typeof(scrDecoration), "LogicUpdate");
+        var count = AccessTools.PropertyGetter(typeof(List<scrDecoration>), "Count");
         foreach (var code in instructions)
         {
+            // Zero rows are left for the stock loop when the changed ones were already visited.
+            if (code.Calls(count))
+            {
+                code.opcode = OpCodes.Call;
+                code.operand = AccessTools.Method(typeof(DecorationRuntimeFastPathModule), nameof(VisitRows));
+            }
             if (code.Calls(update))
             {
                 code.opcode = OpCodes.Call;
@@ -803,7 +825,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         {
             if (DecoStore.Leased(sprite)) return;
             if (empty.Count != 0 && empty.ContainsKey(sprite) && sprite.GetAlpha() == 0f) return;
-            sprite.LogicUpdate(true);
+            UpdateRow(sprite, true);
             if (Empty(sprite.GetAlpha(), sprite.scaleVec) && !sprite.useHitbox && !sprite.stickToFloor &&
                 !sprite.syncFloorDepth && !sprite.hasConditionalChange && sprite.followPlanet == null &&
                 sprite.cfpCache is { Length: 0 } && sprite.hitEffects.Count == 0 &&
@@ -846,16 +868,20 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         images[image] = new ImageState(image);
     }
 
+    [Flags]
+    private enum Uses { None, Move = 1, Turn = 2, Zoom = 4, View = 8 }
+
     // What stock last applied to a native row's transforms. Only the row's own setters write those, and they store their input here too.
     private struct Applied
     {
         private scrDecoration row;
         private scrParallax parallax;
         private Vector2 position, scale, offset, multiplier, size, texture;
-        private Vector3 camera;
         private float angle, start;
+        private Uses uses;
+        private int camera;
 
-        internal Applied(scrDecoration d, Vector3 camera)
+        internal Applied(scrDecoration d)
         {
             row = d;
             parallax = d.parallax;
@@ -867,33 +893,74 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             texture = d.textureScaleMultiplier;
             angle = d.rotAngle;
             start = d.startRot;
-            this.camera = camera;
+            uses = Needs(d);
+            camera = cameraVersion;
         }
+
+        // The parts of the camera that UpdatePosition reads for this row.
+        private static Uses Needs(scrDecoration d) => (d.lockRotation ? Uses.Turn : 0) | (d.lockScale ? Uses.Zoom : 0) |
+            (d.parallax.clampToScreen ? Uses.View : d.parallax.multiplier.Equals(Vector2.zero) ? 0 : Uses.Move);
 
         internal readonly bool Matches(scrDecoration d) => ReferenceEquals(row, d) && ReferenceEquals(parallax, d.parallax) &&
             position.Equals(d.pivotPosVec) && scale.Equals(d.scaleVec) && offset.Equals(d.parallaxOffset) &&
             multiplier.Equals(parallax.multiplier) && size.Equals(d.trueScaleMultiplier) &&
-            texture.Equals(d.textureScaleMultiplier) && angle == d.rotAngle && start == d.startRot;
+            texture.Equals(d.textureScaleMultiplier) && angle == d.rotAngle && start == d.startRot && uses == Needs(d);
 
-        // The rotation, scale and collider are still in place, so at most the parallax follows the camera.
-        internal void Follow(Vector3 next)
+        internal readonly bool FollowsCamera => uses != Uses.None;
+
+        internal readonly bool Behind => camera != cameraVersion && (Changed(Uses.Move, movedAt) || Changed(Uses.Turn, turnedAt) ||
+            Changed(Uses.Zoom, zoomedAt) || Changed(Uses.View, viewedAt));
+
+        private readonly bool Changed(Uses part, int at) => (uses & part) != 0 && at > camera;
+
+        // The rest of the transform is still in place.
+        internal void Follow()
         {
-            if (camera.Equals(next) || multiplier.Equals(Vector2.zero)) return;
-            camera = next;
-            parallax.SetTrans();
+            if (Behind)
+            {
+                bool zoomed = Changed(Uses.Zoom, zoomedAt);
+                if (zoomed || Changed(Uses.Move, movedAt) || Changed(Uses.View, viewedAt)) parallax.SetTrans();
+                if (Changed(Uses.Turn, turnedAt)) row.SetRotation(angle);
+                if (zoomed) row.SetScale(scale);
+            }
+            camera = cameraVersion;
         }
     }
     private static Applied[] applied = Array.Empty<Applied>();
     private static int cursor = -1;
     private static bool positionSafe;
+    private static int cameraVersion, movedAt, turnedAt, zoomedAt, viewedAt;
     private static Vector3 cameraPosition;
+    private static Quaternion cameraTurn;
+    private static Matrix4x4 rowView, rowProjection;
+    private static Rect rowRect;
+
+    private static void WatchCamera(scrCamera rig)
+    {
+        var cam = rig.camobj;
+        var position = rig.transform.position;
+        var turn = rig.transform.rotation;
+        var nextView = cam.worldToCameraMatrix;
+        var nextProjection = cam.projectionMatrix;
+        var rect = cam.pixelRect;
+        cameraVersion++;
+        if (!cameraPosition.Equals(position)) movedAt = cameraVersion;
+        if (!cameraTurn.Equals(turn)) turnedAt = cameraVersion;
+        if (!rowProjection.Equals(nextProjection)) zoomedAt = cameraVersion;
+        if (zoomedAt == cameraVersion || !rowView.Equals(nextView) || !rowRect.Equals(rect)) viewedAt = cameraVersion;
+        cameraPosition = position;
+        cameraTurn = turn;
+        rowView = nextView;
+        rowProjection = nextProjection;
+        rowRect = rect;
+    }
 
     // LogicUpdate without the writes that would repeat the last frame. The manager visits the rows in list order.
     private static void UpdateRow(scrDecoration d, bool disable)
     {
         int slot = cursor < 0 ? -1 : cursor++;
-        if ((uint)slot >= (uint)applied.Length || !positionSafe || d.useHitbox || d.stickToFloor || d.lockRotation || d.lockScale ||
-            d.followPlanet is not null || !d.parallax || d.parallax.clampToScreen || d.parallax.dontAlterX || d.parallax.dontAlterY)
+        if ((uint)slot >= (uint)applied.Length || !positionSafe || d.useHitbox || d.stickToFloor ||
+            d.followPlanet is not null || !d.parallax || d.parallax.dontAlterX || d.parallax.dontAlterY)
         {
             d.LogicUpdate(disable);
             return;
@@ -901,15 +968,154 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         if (d.GetVisible())
         {
             ref var last = ref applied[slot];
-            if (last.Matches(d)) last.Follow(cameraPosition);
+            if (last.Matches(d)) last.Follow();
             else
             {
                 d.UpdatePosition();
-                last = new Applied(d, cameraPosition);
+                last = new Applied(d);
             }
         }
         // Without its mesh, a legacy image has nothing left to switch off.
         if (!disable || !shaderSafe || d is not scrVisualDecoration image || meshEnabled(image)) d.UpdateShader(disable);
+    }
+
+    // Charts without V15 features draw no mesh, so a row that nobody changed and no camera moves needs no visit.
+    // Every setter wakes its row. Followed rows are visited when the camera changes, polled ones when their tile fades in.
+    private enum Visit : byte { Asleep, Followed, Polled, Always }
+    private sealed class SameRow : IEqualityComparer<scrDecoration>
+    {
+        public bool Equals(scrDecoration a, scrDecoration b) => ReferenceEquals(a, b);
+        public int GetHashCode(scrDecoration d) => RuntimeHelpers.GetHashCode(d);
+    }
+    private static readonly Dictionary<scrDecoration, int> rowOf = new(new SameRow());
+    private static readonly HashSet<scrDecoration> restless = new();
+    private static readonly List<int> queue = new(), active = new();
+    private static Visit[] visits = Array.Empty<Visit>();
+    private static bool[] woken = Array.Empty<bool>(), listed = Array.Empty<bool>();
+    private static List<scrDecoration> rowList;
+    private static int rowVersion, audit;
+    private static bool visiting;
+    // The rows visited in the last LateUpdate, by list index. Null when it visited all of them.
+    internal static List<int> Visited { get; private set; }
+    private static readonly List<int> visited = new();
+    private static readonly Action<scrDecoration> clamp =
+        AccessTools.MethodDelegate<Action<scrDecoration>>(AccessTools.DeclaredMethod(typeof(scrDecoration), "UpdateScreenClamp"));
+
+    private static void StopRows()
+    {
+        rowList = null;
+        Visited = null;
+        rowOf.Clear();
+        queue.Clear();
+        active.Clear();
+    }
+
+    internal static void Wake(scrDecoration __instance)
+    {
+        if (rowList == null || visiting || !rowOf.TryGetValue(__instance, out int i)) return;
+        Enqueue(i);
+    }
+
+    private static void Enqueue(int i)
+    {
+        if (woken[i]) return;
+        woken[i] = true;
+        queue.Add(i);
+    }
+
+    // A move that LateUpdate applies once if the row shows. Particles and planets emit from their transform before that.
+    internal static bool Defer(scrDecoration d, Vector2 position, Vector2 pivot, Vector2 scale, float angle)
+    {
+        if (rowList == null || !RenderGuard.Playing || d.useHitbox || d.stickToFloor || !pivot.Equals(d.pivotOffsetVec) ||
+            !(d.GetType() == typeof(scrVisualDecoration) ||
+                d is scrObjectDecoration { objectType: ObjectDecorationType.Floor } && d.GetType() == typeof(scrObjectDecoration)) ||
+            !d.parallax || !rowOf.ContainsKey(d)) return false;
+        d.pivotPosVec = position;
+        d.scaleVec = scale;
+        d.rotAngle = angle;
+        clamp(d);
+        Dirty(d);
+        return true;
+    }
+
+    // Returns how many rows the stock loop still has to visit.
+    private static int VisitRows(List<scrDecoration> all)
+    {
+        if (cursor != 0 || !positionSafe || !shaderSafe || listVersion == null || !ADOBase.controller.disableV15Features ||
+            !RenderGuard.StockPlay())
+        {
+            StopRows();
+            return all.Count;
+        }
+        if (rowList != all || rowVersion != listVersion(all))
+        {
+            StopRows();
+            rowList = all;
+            rowVersion = listVersion(all);
+            visits = new Visit[all.Count];
+            woken = new bool[all.Count];
+            listed = new bool[all.Count];
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i] is not null) rowOf[all[i]] = i;
+                Enqueue(i);
+            }
+        }
+        // Another mod can write a field without its setter. This finds it within a second or so.
+        for (int i = 0; i < 4 && all.Count != 0; i++) Enqueue(audit++ % all.Count);
+        visited.Clear();
+        Visited = visited;
+        visiting = true;
+        try
+        {
+            int kept = 0;
+            for (int n = 0; n < active.Count; n++)
+            {
+                int i = active[n];
+                bool due = visits[i] switch
+                {
+                    Visit.Followed => applied[i].Behind,
+                    Visit.Polled => all[i].GetVisible(),
+                    Visit.Asleep => false,
+                    _ => true
+                };
+                if (due && !woken[i]) VisitRow(all[i], i);
+                if (visits[i] == Visit.Asleep && !woken[i]) listed[i] = false;
+                else active[kept++] = i;
+            }
+            active.RemoveRange(kept, active.Count - kept);
+            foreach (int i in queue)
+            {
+                woken[i] = false;
+                VisitRow(all[i], i);
+                if (visits[i] == Visit.Asleep || listed[i]) continue;
+                listed[i] = true;
+                active.Add(i);
+            }
+            queue.Clear();
+        }
+        finally { visiting = false; }
+        return 0;
+    }
+
+    private static void VisitRow(scrDecoration d, int i)
+    {
+        visited.Add(i);
+        visits[i] = Visit.Asleep;
+        if (!d) return;
+        cursor = i;
+        if (legacy) UpdateImage(d, true);
+        else UpdateRow(d, true);
+        var type = d.GetType();
+        if (d.useHitbox || d.stickToFloor || d.followPlanet is not null || !d.parallax || d.parallax.dontAlterX || d.parallax.dontAlterY ||
+            type != typeof(scrVisualDecoration) && type != typeof(scrObjectDecoration) && type != typeof(scrTextDecoration) &&
+            type != typeof(scrParticleDecoration) || restless.Contains(d)) visits[i] = Visit.Always;
+        else if (d.GetVisible())
+        {
+            if (applied[i].FollowsCamera) visits[i] = Visit.Followed;
+        }
+        // A tween can raise the opacity of its tile directly.
+        else if (d is scrObjectDecoration) visits[i] = Visit.Polled;
     }
 
     internal static bool Empty(float alpha, Vector2 scale) => alpha == 0 || scale.x == 0 || scale.y == 0;
@@ -974,7 +1180,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         return false;
     }
 
-    private static bool Particle(scrParticleDecoration __instance)
+    internal static bool Particle(scrParticleDecoration __instance)
     {
         if (!RenderGuard.Playing || __instance.isPreview) return true;
         if (ADOBase.isLevelEditor && __instance.gizmo && __instance.gizmo.activeSelf) __instance.gizmo.SetActive(false);

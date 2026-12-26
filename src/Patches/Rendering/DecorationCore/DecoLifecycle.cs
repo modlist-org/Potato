@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ADOFAI;
+using ADOFAI.FloorFX;
 using HarmonyLib;
 using UnityEngine;
 
@@ -11,6 +13,19 @@ internal sealed partial class DecoStore
     private scrDecorationManager manager;
     private bool creating;
     private string replayFile;
+    private static int typed;
+
+    // These events change only objects or particles, so their tag lookups must not ask for native images.
+    private static void BeginTyped(out bool __state)
+    {
+        typed++;
+        __state = true;
+    }
+
+    private static void EndTyped(bool __state)
+    {
+        if (__state) typed--;
+    }
 
     internal static void Install(Harmony h, System.Reflection.MethodInfo lookup)
     {
@@ -30,6 +45,18 @@ internal sealed partial class DecoStore
         h.Patch(AccessTools.DeclaredMethod(type, "GetDecoration", new[] { typeof(LevelEvent) }), prefix: Hook(nameof(BySource)));
         h.Patch(AccessTools.DeclaredMethod(type, "GetDecorationIndex"), prefix: Hook(nameof(IndexOf)));
         h.Patch(lookup, prefix: Hook(nameof(PublishTags)));
+        var planet = new[] { typeof(scrPlanet) };
+        foreach (var method in new[]
+        {
+            AccessTools.DeclaredMethod(typeof(ffxSetObjectPlus), "StartEffect", planet),
+            AccessTools.DeclaredPropertyGetter(typeof(ffxSetObjectPlus), "eventTweens"),
+            AccessTools.DeclaredMethod(typeof(ffxSetParticlePlus), "StartEffect", planet),
+            AccessTools.DeclaredPropertyGetter(typeof(ffxSetParticlePlus), "eventTweens"),
+            AccessTools.DeclaredMethod(typeof(ffxSetParticlePlus), "ScrubToTime"),
+            AccessTools.DeclaredMethod(typeof(ffxEmitParticlePlus), "StartEffect", planet)
+        }) h.Patch(method, prefix: Hook(nameof(BeginTyped)), finalizer: Hook(nameof(EndTyped)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(ffxSetObjectPlus), "StartEffect", planet), postfix: Hook(nameof(SetObjects)));
+        h.Patch(AccessTools.DeclaredPropertyGetter(typeof(ffxSetObjectPlus), "eventTweens"), postfix: Hook(nameof(ObjectTweens)));
         h.Patch(AccessTools.DeclaredMethod(type, "LateUpdate"), postfix: Hook(nameof(LeaseStatic)));
         h.Patch(AccessTools.DeclaredMethod(type, "ShowHoverBorders"), prefix: Hook(nameof(Hover)));
         h.Patch(AccessTools.DeclaredMethod(type, "ClearDecorationBorders"), postfix: Hook(nameof(ClearBorders)));
@@ -60,7 +87,7 @@ internal sealed partial class DecoStore
     private static void PublishTags(scrDecorationManager __instance, ref IEnumerable<string> __0)
     {
         var store = Current;
-        if (store == null || store.creating || __0 == null || !ReferenceEquals(store.manager, __instance)) return;
+        if (store == null || store.creating || typed != 0 || __0 == null || !ReferenceEquals(store.manager, __instance)) return;
         if (__0 is not ICollection<string>) __0 = new List<string>(__0);
         foreach (var tag in __0)
             if (tag != null && store.tags.TryGetValue(tag, out var group))
@@ -106,6 +133,8 @@ internal sealed partial class DecoStore
     {
         ReleaseLeases();
         Current?.DropEdits();
+        Current?.DestroyMasks();
+        Current?.DestroyObjects();
         Discard(Current?.row);
         Unbind();
         Current = null;
@@ -114,12 +143,16 @@ internal sealed partial class DecoStore
     private static void Unbind()
     {
         Camera.onPreCull -= Draw;
+        Current?.OrderParticles(3000);
         DecoBatch.Clear();
     }
 
     private void Bind()
     {
         CheckOrder();
+        CreateMasks();
+        CreateObjects();
+        if (ADOBase.controller.disableV15Features) OrderParticles(2998);
         DecoBatch.Bind(this);
         Camera.onPreCull += Draw;
     }
@@ -183,6 +216,13 @@ internal sealed partial class DecoStore
         {
             ref var row = ref store.states[id];
             if (row.Native is not null) continue;
+            if (row.External)
+            {
+                if (Editing || store.objects?[id] == null) { store.CreateNative(id, false); continue; }
+                store.Restore(id);
+                store.objects[id].Reset(row.Source);
+                continue;
+            }
             string file = DecorationImageField.Get<string>(row.Source);
             if (!refreshed.TryGetValue(file, out var image))
                 refreshed[file] = image = __instance.imageHolder.GetOrAddSprite(file, System.IO.Path.Combine(directory, file), out _);
@@ -268,7 +308,7 @@ internal sealed partial class DecoStore
             store.prepared = preparing;
             Current = store;
             store.Bind();
-            Main.Log($"Decorations: {virtualCount} virtual, {count - virtualCount} native");
+            Main.Log($"Decorations: {virtualCount} virtual, {count - virtualCount} native, {store.masks.Count} virtual masks, {store.objects?.Count(row => row != null) ?? 0} virtual floor objects");
             var rejected = new Dictionary<Reject, int>();
             foreach (var reason in store.Reasons)
             {

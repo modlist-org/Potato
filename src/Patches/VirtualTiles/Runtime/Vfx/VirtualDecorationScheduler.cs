@@ -574,7 +574,8 @@ internal sealed class VirtualDecorationScheduler
         var pos = d.pivotPosVec;
         var pivot = d.pivotOffsetVec;
         var scale = d.scaleVec;
-        bool reposition = false, resize = false;
+        float angle = d.rotAngle;
+        bool reposition = false, resize = false, rotate = false;
         for (int p = 0; mask != 0; p++, mask >>= 1)
         {
             if ((mask & 1) == 0) continue;
@@ -588,14 +589,16 @@ internal sealed class VirtualDecorationScheduler
                 case Property.OffsetY: d.SetParallaxOffsetY(value.x); break;
                 case Property.PivotX: pivot.x = value.x; reposition = true; break;
                 case Property.PivotY: pivot.y = value.x; reposition = true; break;
-                case Property.Rotation: d.SetRotation(value.x); break;
+                case Property.Rotation: angle = value.x; rotate = true; break;
                 case Property.ScaleX: scale.x = value.x; resize = true; break;
                 case Property.ScaleY: scale.y = value.x; resize = true; break;
                 case Property.Color: d.SetColor(value); break;
                 case Property.Opacity: d.SetOpacity(value.x); break;
-                case Property.Parallax: d.parallax.multiplier = value; break;
+                case Property.Parallax: d.parallax.multiplier = value; DecorationRuntimeFastPathModule.Wake(d); break;
             }
         }
+        if (!reposition && !resize && !rotate || DecorationRuntimeFastPathModule.Defer(d, pos, pivot, scale, angle)) return;
+        if (rotate) d.SetRotation(angle);
         if (reposition) d.SetPosition(pos, pivot);
         if (resize) d.SetScale(scale);
     }

@@ -133,6 +133,16 @@ internal static class RenderGuard
     internal static bool Playing => ADOBase.isScnGame || ADOBase.isLevelEditor && ADOBase.customLevel &&
         ADOBase.editor.playMode && !ADOBase.controller.paused;
 
+    // Gameplay(editor: true) stays false in the editor's Play mode, because the editor keeps scrController disabled.
+    internal static bool StockPlay() => compatible && busy == 0 && Playing && !ADOBase.isInternalLevel &&
+        !ADOBase.customLevel.isLoading && ADOBase.customLevel.levelData is { miscSettings: not null } data && StockLevel(data);
+
+    private static bool StockLevel(LevelData data)
+    {
+        if (checkedLevel != data) CheckLevel(data);
+        return stockDrivers && (!data.miscSettings.TryGet<string>("customClass", out var custom) || string.IsNullOrEmpty(custom));
+    }
+
     internal static bool Gameplay(bool editor = false)
     {
         if (!compatible || busy != 0 || Environment.CurrentManagedThreadId != mainThread ||
@@ -146,8 +156,7 @@ internal static class RenderGuard
             c.camy.Bgcamstatic == null || c.gameObject.scene != scene.gameObject.scene ||
             c.decorationManager.gameObject.scene != scene.gameObject.scene ||
             c.camy.gameObject.scene != scene.gameObject.scene) return false;
-        if (checkedLevel != scene.levelData) CheckLevel(scene.levelData);
-        return stockDrivers && (!scene.levelData.miscSettings.TryGet<string>("customClass", out var custom) || string.IsNullOrEmpty(custom));
+        return StockLevel(scene.levelData);
     }
 
     internal static void ResetLevel() => checkedLevel = null;

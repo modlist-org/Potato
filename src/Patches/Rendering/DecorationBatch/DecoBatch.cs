@@ -23,6 +23,7 @@ internal static partial class DecoBatch
 
     internal static bool PrepareBlend(scrDecorationManager manager, in DecoState state)
     {
+        if (!Draws(state)) return true;
         if ((state.Blend != DecorationBlendMode.None || state.Mask != MaskingType.None) &&
             (!state.Legacy || !ProgramReady() || blendPrograms == null)) return false;
         if (state.Blend == DecorationBlendMode.None) return true;
@@ -95,7 +96,7 @@ internal static partial class DecoBatch
 
     // TextureManager uses centered, full-texture FullRect sprites. Read actual
     // vertex positions once; regenerating them from pixels can round differently.
-    private static Shape Image(Sprite sprite)
+    internal static Shape Image(Sprite sprite)
     {
         if (sprite is null) return null;
         if (shapes.TryGetValue(sprite, out var result)) return result;
@@ -148,7 +149,7 @@ internal static partial class DecoBatch
     internal static bool Supports(in DecoState state)
     {
         if (state.Placement is not (DecPlacementType.Tile or DecPlacementType.Global or
-            DecPlacementType.Camera or DecPlacementType.CameraAspect) ||
+            DecPlacementType.Camera or DecPlacementType.CameraAspect or DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet) ||
             state.Multiplier.x == 0 || state.Multiplier.y == 0 ||
             state.TextureScale.x == 0 || state.TextureScale.y == 0 ||
             !MeshChunkBuilder.Finite(state.Tile) || !MeshChunkBuilder.Finite(state.Color) ||
@@ -177,6 +178,9 @@ internal static partial class DecoBatch
         return true;
     }
 
+    // DecoStore.PlaceMasks handles the mask sources, and PlaceObjects the external rows.
+    private static bool Draws(in DecoState s) => s.Native is null && !s.External && s.Mask != MaskingType.Mask;
+
     internal static void Bind(DecoStore store)
     {
         if (owner != null) Clear();
@@ -185,7 +189,7 @@ internal static partial class DecoBatch
         parent = scrDecorationManager.instance.transform;
         int n = store.Count;
         int owned = 0;
-        for (int id = 0; id < n; id++) if (store.At(id).Native is null) owned++;
+        for (int id = 0; id < n; id++) if (Draws(store.At(id))) owned++;
         if (owned == 0) { Clear(); return; }
         effective = new uint[(n + 31) >> 5];
         rows = new Row[n];
@@ -195,7 +199,7 @@ internal static partial class DecoBatch
         for (int id = 0; id < n; id++)
         {
             ref var s = ref store.At(id);
-            if (s.Native is not null) continue;
+            if (!Draws(s)) continue;
             if (!PrepareBlend(scrDecorationManager.instance, s)) throw new InvalidOperationException("Blend template invalidated");
             rows[id].Owned = true;
             Dirty(id, DecoDirty.All);

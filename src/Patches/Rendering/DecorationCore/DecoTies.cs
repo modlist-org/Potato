@@ -23,10 +23,10 @@ internal sealed partial class DecoStore
     private int[] ties;
 
     // Unity orders equal depths by the low 12 bits of the material instance ID, lowest first. IDs count
-    // down as stock creates the rows: 76 per image row, 40 per text row and 4 per new image file.
+    // down as stock creates the rows: 76 per image row, 40 per text row, 36 per particle row, 652 per tile,
+    // 644 per planet and 4 per new image file.
     // Stock's first ID changes with each session and reload, so 4094 is a fixed choice, not a measured one.
     // The prefab creates a blended row's material before its image loads, 2 below a normal row's place, and the row uses 74.
-    // shortcut: other row types count as 0 because only image and text rows were measured.
     internal int[] Ties => ties ??= RankTies();
 
     private int[] RankTies()
@@ -38,13 +38,14 @@ internal sealed partial class DecoStore
         {
             var e = states[id].Source;
             var type = e?.eventType;
-            bool image = type == LevelEventType.AddDecoration;
+            bool image = type == LevelEventType.AddDecoration, particle = type == LevelEventType.AddParticle;
             bool blend = image && e.ContainsKey("blendMode") && BlendModeField.Get<DecorationBlendMode>(e) != DecorationBlendMode.None;
             if (blend && id == 0) offset = 2;
             if (blend) keys[id] = (4096 - offset) & 4095;
-            if (image && DecorationImageField.Get<string>(e) is { Length: > 0 } file && files.Add(file) && (blend || id != 0)) offset += 4;
+            if ((image || particle) && DecorationImageField.Get<string>(e) is { Length: > 0 } file && files.Add(file) && (blend || id != 0)) offset += 4;
             if (!blend) keys[id] = (4094 - offset) & 4095;
-            offset += blend ? 74 : image ? 76 : type == LevelEventType.AddText ? 40 : 0;
+            offset += blend ? 74 : image ? 76 : particle ? 36 : type == LevelEventType.AddText ? 40 :
+                type != LevelEventType.AddObject ? 0 : ObjectTypeField.Get<ObjectDecorationType>(e) == ObjectDecorationType.Planet ? 644 : 652;
         }
         return keys;
     }
@@ -68,7 +69,7 @@ internal sealed partial class DecoStore
     // Full-quality scheduled moves run in start-time order during playback and scrub.
     // Keep easing and interrupted lanes potentially drawable through the latest
     // possible completion. Equal-time boundaries overlap, independent of tie order.
-    private Dictionary<int, List<Interval>> Windows(Manifest manifest, bool[] inert)
+    private Dictionary<int, List<Interval>> Windows(Manifest manifest, bool[] inert, bool[] blended, HashSet<int> crowded)
     {
         if (manifest.Timeline.Count == 0 || manager is not null && (Persistence.forceVisualSettings || GCS.practiceMode)) return null;
         bool mixed = false;
@@ -98,6 +99,8 @@ internal sealed partial class DecoStore
         }
         void Add(int id, int key, double from, double to)
         {
+            if (inert[id]) return;
+            if (blended[id] && !crowded.Contains(key)) key |= BlendSlot;
             if (!windows.TryGetValue(key, out var list)) windows.Add(key, list = new());
             list.Add(new Interval(id, from, to));
         }
@@ -134,11 +137,34 @@ internal sealed partial class DecoStore
         for (int id = 0; id < Count; id++) if (!unknown[id]) End(id, double.PositiveInfinity);
         foreach (var pair in Slots)
             foreach (int id in pair.Value)
-                if (unknown[id] && !inert[id]) Add(id, pair.Key, double.NegativeInfinity, double.PositiveInfinity);
+                if (unknown[id]) Add(id, pair.Key, double.NegativeInfinity, double.PositiveInfinity);
         return windows;
     }
 
-    private void Connect(bool[] inert, bool[] independentScale, HashSet<long> drawable, Manifest manifest)
+    // Beyond the bits of Slot.
+    private const int BlendSlot = 1 << 17;
+
+    // Unity copies the screen before the images and objects of a depth and draws the blended rows after them,
+    // so blended rows do not tie with those. A planet brings its own particles, so they tie at its depth.
+    // The particle rows of old charts are inert here: ParticleOrder draws them before all of these.
+    private HashSet<int> Crowded(bool[] inert, bool[] blended)
+    {
+        var crowded = new HashSet<int>();
+        foreach (var slot in Slots)
+        {
+            foreach (int id in slot.Value)
+            {
+                if (inert[id] || blended[id]) continue;
+                var e = states[id].Source;
+                if (e.eventType != LevelEventType.AddObject || ObjectTypeField.Get<ObjectDecorationType>(e) != ObjectDecorationType.Planet) continue;
+                crowded.Add(slot.Key);
+                break;
+            }
+        }
+        return crowded;
+    }
+
+    private void Connect(bool[] inert, bool[] blended, bool[] independentScale, HashSet<long> drawable, Manifest manifest)
     {
         var parent = new int[Count];
         for (int i = 0; i < Count; i++) parent[i] = i;
@@ -147,7 +173,8 @@ internal sealed partial class DecoStore
             while (parent[id] != id) id = parent[id] = parent[parent[id]];
             return id;
         }
-        var windows = Windows(manifest, inert);
+        var crowded = Crowded(inert, blended);
+        var windows = Windows(manifest, inert, blended, crowded);
         if (windows != null)
         {
             foreach (var list in windows.Values)
@@ -164,7 +191,7 @@ internal sealed partial class DecoStore
         }
         else foreach (var slot in Slots)
         {
-            int first = -1;
+            int normal = -1, last = -1;
             foreach (int id in slot.Value)
             {
                 if (inert[id]) continue;
@@ -172,6 +199,7 @@ internal sealed partial class DecoStore
                 // can restore either lane without simultaneously leaving this slot.
                 if (Reasons[id] == Reject.None && !independentScale[id] &&
                     !drawable.Contains(MemberKey(id, slot.Key))) continue;
+                ref int first = ref blended[id] && !crowded.Contains(slot.Key) ? ref last : ref normal;
                 if (first < 0) first = id;
                 else parent[Root(id)] = Root(first);
             }
@@ -189,8 +217,8 @@ internal sealed partial class DecoStore
         for (int id = 0; id < Count; id++)
         {
             if (Reasons[id] != Reject.None) continue;
-            if (groups[id].Barrier < 0) eligible[id] = true;
-            else RejectRow(id, Reject.MixedSlot, groups[id].Barrier);
+            if (groups[id] is { Barrier: >= 0 } group) RejectRow(id, Reject.MixedSlot, group.Barrier);
+            else eligible[id] = true;
         }
         return eligible;
     }

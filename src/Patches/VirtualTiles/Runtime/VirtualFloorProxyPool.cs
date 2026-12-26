@@ -444,15 +444,39 @@ internal sealed class VirtualFloorProxyPool
         foreach (var f in Residents) Refresh(f.seqID);
     }
 
+    private PoseStamp posed;
+    private VirtualFloorStore posedStore;
+    private int audit;
+
     internal void UpdatePoses(double time)
     {
         decorationId = -1;
+        // Refresh gives a new resident its whole pose, so only tiles that moved since the last call need another one.
+        var store = Store;
+        bool known = ReferenceEquals(posedStore, store);
+        int block = -1;
+        uint moved = 0;
+        Span<uint> bits = stackalloc uint[1];
+        int current = ADOBase.controller.currentSeqID, turn = Residents.Count == 0 ? 0 : audit++ % Residents.Count;
         foreach (var f in Residents)
         {
             if (staticTrack && !NeedsVisuals(f)) continue;
+            // Hits recolor the tiles around the planets. Any other foreign write lasts until that tile's turn.
+            if (known && turn-- != 0 && Math.Abs(f.seqID - current) > 8)
+            {
+                if (block != f.seqID >> 5)
+                {
+                    block = f.seqID >> 5;
+                    int first = block << 5;
+                    moved = store.TryPoseChanges(in posed, time, first, Math.Min(first + 32, store.Count), bits) ? bits[0] : ~0u;
+                }
+                if ((moved & (1u << (f.seqID & 31))) == 0) continue;
+            }
             Sample(f.seqID, time, out _, out var p);
             Pose(f, in p);
         }
+        posed = store.StampPose(time);
+        posedStore = store;
     }
 
     // UpdatePosition also calls SetRotation, SetScale and ApplyColor. Share one

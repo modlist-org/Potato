@@ -126,7 +126,7 @@ internal sealed partial class VirtualFixture
             "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" + actions + "],\"decorations\":[" +
             string.Join(",", Row("plain", 1), Row("tied", 2), Row("clear", 2, ",\"opacity\":0"), Row("mask", 2, ",\"maskingType\":\"Mask\""),
                 Row("moved", 3), Row("hit", 4, ",\"hitbox\":\"Kill\"")) + "]}");
-        (bool[] Rows, DecoStore Store) Classify(IEditorDocument d, bool edit)
+        (bool[] Rows, DecoStore Store) Classify(IEditorDocument d, bool edit, bool legacy = false)
         {
             var store = new DecoStore(d.Facade.decorations.Count);
             for (int i = 0; i < store.Count; i++)
@@ -134,7 +134,7 @@ internal sealed partial class VirtualFixture
                 store.At(i).Source = d.Facade.decorations[i];
                 store.Index(i, store.At(i).Source.GetString("tag"));
             }
-            return (store.Classify(d.Store, false, edit), store);
+            return (store.Classify(d.Store, legacy, edit), store);
         }
         Write("{\"floor\":1,\"eventType\":\"MoveDecorations\",\"duration\":1,\"tag\":\"moved\",\"maskingType\":\"Mask\"}," +
             "{\"floor\":2,\"eventType\":\"SetInputEvent\",\"targetEventTag\":\"x\"}");
@@ -158,6 +158,34 @@ internal sealed partial class VirtualFixture
             Project(d);
             if (d.Facade.levelEvents.Any(e => e.eventType == E.CallMethod))
                 Check(!Classify(d, true).Rows.Any(row => row), "Script rows");
+        }
+        // Depth 5 holds a particle, which ties with nothing on an old chart, and depth 7 an image with a hitbox. A blended image ties with neither, but it ties with the planet at depth 8. SetParticle names the tag of all rows.
+        File.WriteAllText(path, "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" +
+            "{\"floor\":1,\"eventType\":\"SetParticle\",\"duration\":1,\"tag\":\"x\"}],\"decorations\":[" + string.Join(",",
+            "{\"floor\":1,\"eventType\":\"AddParticle\",\"decorationImage\":\"a.png\",\"relativeTo\":\"Global\",\"tag\":\"x\",\"depth\":5}",
+            Row("x", 5, ",\"blendMode\":\"Overlay\""), Row("x", 6), Row("x", 7, ",\"hitbox\":\"Kill\""), Row("x", 7), Row("x", 7, ",\"blendMode\":\"Overlay\""), Row("x", 8, ",\"blendMode\":\"Overlay\""),
+            "{\"floor\":1,\"eventType\":\"AddObject\",\"objectType\":\"Planet\",\"relativeTo\":\"Global\",\"tag\":\"y\",\"depth\":8}", Row("x", 5)) + "]}");
+        using (var d = Open(path))
+        {
+            Project(d, true);
+            bool[] Rows(bool legacy) => Classify(d, false, legacy).Rows;
+            Check(Rows(true).SequenceEqual(new[] { false, true, true, false, false, true, false, false, true }), "Legacy blended rows");
+            Check(Rows(false).SequenceEqual(new[] { false, false, true, false, false, false, false, false, false }), "Modern blended rows");
+        }
+        // A legacy mask source is virtual at a depth with a native row, unless a move edits its mask settings.
+        string mask = ",\"maskingType\":\"Mask\"";
+        File.WriteAllText(path, "{\"settings\":{\"version\":14,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" +
+            "{\"floor\":1,\"eventType\":\"MoveDecorations\",\"duration\":1,\"tag\":\"front\",\"maskingFrontDepth\":3}," +
+            "{\"floor\":1,\"eventType\":\"MoveDecorations\",\"duration\":1,\"tag\":\"still\",\"visible\":false,\"scale\":[50,50]}],\"decorations\":[" + string.Join(",",
+            Row("still", 5, mask), Row("front", 5, mask), Row("x", 5, ",\"hitbox\":\"Kill\""), Row("x", 5), Row("x", 6, mask + ",\"hitbox\":\"Kill\""), Row("x", 7),
+            Row("x", 8).Replace("Global", "RedPlanet"), Row("x", 9, mask + ",\"components\":\"x\"")) + "]}");
+        using (var d = Open(path))
+        {
+            Project(d, true);
+            var legacy = Classify(d, false, true);
+            Check(legacy.Rows.SequenceEqual(new[] { true, false, false, false, false, true, true, false }), "Legacy mask rows " + string.Join(",", legacy.Store.Reasons));
+            Check(legacy.Store.Reasons[1] == DecoStore.Reject.Move, "Edited mask row");
+            Check(!Classify(d, false).Rows[0], "Modern mask row");
         }
         foreach (string chart in (Environment.GetEnvironmentVariable("OriginalCharts") ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {

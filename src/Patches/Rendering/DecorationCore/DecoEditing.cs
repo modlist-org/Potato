@@ -187,7 +187,7 @@ internal sealed partial class DecoStore
             Setup(ref next, image, ADOBase.controller.disableV15Features, VirtualTileRuntime.Store.Count);
             // The batch reserves depths and texture runs when it binds.
             bool ownRun = old.CanSwap || !old.Legacy || old.Blend != DecorationBlendMode.None;
-            drawable = (old.Blend == DecorationBlendMode.None) == (next.Blend == DecorationBlendMode.None) && Slots.TryGetValue(Slot(next.Depth), out var members) && members.Contains(id) &&
+            drawable = !IsMask(old) && !IsMask(next) && (old.Blend == DecorationBlendMode.None) == (next.Blend == DecorationBlendMode.None) && Slots.TryGetValue(Slot(next.Depth), out var members) && members.Contains(id) &&
                 (ownRun || ReferenceEquals(next.Sprite, initial[id].Sprite) && next.Smooth == initial[id].Smooth &&
                     next.Tile.Equals(initial[id].Tile) && next.Blend == DecorationBlendMode.None) &&
                 DecoBatch.Supports(in next) && DecoBatch.PrepareBlend(manager, in next);
@@ -249,6 +249,7 @@ internal sealed partial class DecoStore
     private scrDecoration ListRow(int id, LevelEvent e)
     {
         if (states[id].Native is { } native) return native;
+        if (states[id].External) return Materialize(id);
         if (!row)
         {
             var go = Object.Instantiate(manager.prefab_visualDecoration, manager.transform);
@@ -283,6 +284,9 @@ internal sealed partial class DecoStore
         for (int id = 0; id < store.Count; id++)
             if ((DecoBatch.effective[id >> 5] & (1u << (id & 31))) != 0 && Inside(DecoBatch.Evaluate(id), point) &&
                 !store.states[id].Source.locked) hits.Add(id);
+        foreach (var row in store.masks)
+            if (row.Mask.enabled && DecoBatch.Image(store.states[row.Id].Sprite) is { } shape &&
+                Inside(DecoBatch.Corners(store.states[row.Id], shape, DecoBatch.pose), point) && !store.states[row.Id].Source.locked) hits.Add(row.Id);
     }
 
     internal static bool Inside(in DecoBatch.Quad q, Vector2 point)

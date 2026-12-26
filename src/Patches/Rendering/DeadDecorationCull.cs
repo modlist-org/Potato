@@ -25,13 +25,17 @@ internal static class DeadDecorationCull
         {
             if (!Ready(manager)) { Restore(); return; }
             var all = manager.allDecorations;
+            var visited = DecorationRuntimeFastPathModule.Visited;
             if (hidden.Length != all.Count)
             {
                 Restore();
                 hidden = new Hidden[all.Count];
+                visited = null;
             }
-            for (int i = 0; i < hidden.Length; i++)
+            // The other rows are as they were in the last frame.
+            for (int n = 0, end = visited?.Count ?? hidden.Length; n < end; n++)
             {
+                int i = visited == null ? n : visited[n];
                 var image = all[i] as scrVisualDecoration;
                 ref var old = ref hidden[i];
                 if (old.Image is not null)

@@ -43,7 +43,9 @@ internal static partial class DecoBatch
             Projection.Equals(p.Projection) && Parent.Equals(p.Parent) && Eye.Equals(p.Eye) &&
             Angle == p.Angle && Zoom == p.Zoom && Aspect == p.Aspect && Ortho == p.Ortho;
 
-        internal static Pose Read()
+        internal static Pose Read() => Read(parent);
+
+        internal static Pose Read(Transform parent)
         {
             var rig = ADOBase.controller.camy;
             var t = rig.transform;
@@ -84,27 +86,34 @@ internal static partial class DecoBatch
         return new Vector2(rect.x + rect.width * v.x, rect.y + rect.height * v.y);
     }
 
-    internal static Quad Corners(in DecoState s, Shape image, in Pose p)
+    // The pivot in world space, and the shift of the image from it in the pivot's own space.
+    internal static void Place(in DecoState s, in Pose p, out Vector2 world, out Vector2 scale, out float angle, out Vector2 shift)
     {
         // Position already includes the initial Tile/Global placement. UpdatePosition
         // resets both startPosition and posCamAtStart to this same setter value.
         Vector2 multiplier = s.Multiplier * s.TextureScale;
         Vector2 zoom = (s.LockScale ? p.Zoom : 1f) * multiplier;
-        Vector2 world = ScreenSpace(s) ? (Vector2)p.Camera.ScreenToWorldPoint(ScreenPoint(s, p.Aspect, p.Pixels))
-            : (p.Eye - s.Position) * s.Parallax + s.Position;
+        world = ScreenSpace(s) ? (Vector2)p.Camera.ScreenToWorldPoint(ScreenPoint(s, p.Aspect, p.Pixels))
+            : (p.Eye - s.World) * s.Parallax + s.World;
         world += s.Offset * zoom / s.TextureScale;
-        Vector2 scale = s.Scale * zoom;
-        float angle = s.StartRotation + s.Rotation;
+        scale = s.Scale * zoom;
+        angle = s.StartRotation + s.Rotation;
         if (s.LockRotation) angle += p.Angle;
-        var position = new Vector3(world.x, world.y, p.Parent.MultiplyPoint3x4(s.Position).z);
+        shift = (s.Pivot + s.Crop) / multiplier;
+    }
+
+    internal static Quad Corners(in DecoState s, Shape image, in Pose p)
+    {
+        Place(s, p, out var world, out var scale, out float angle, out var shift);
+        var position = new Vector3(world.x, world.y, p.Parent.MultiplyPoint3x4(s.World).z);
         var rotation = p.ParentRotation * Quaternion.Euler(0, 0, angle);
         var pivot = p.Parent * Matrix4x4.TRS(p.Inverse.MultiplyPoint3x4(position), rotation,
             new Vector3(scale.x, scale.y, 1));
-        var child = pivot * Matrix4x4.Translate((s.Pivot + s.Crop) / multiplier);
+        var child = pivot * Matrix4x4.Translate(shift);
         // Legacy Setup also attaches scrLockToCamera to childTransform, after migration.
         if (s.ChildPosition || s.ChildRotation || s.ChildScale)
         {
-            Vector3 offset = (s.Pivot + s.Crop) / multiplier;
+            Vector3 offset = shift;
             if (s.ChildPosition) offset = pivot.inverse.MultiplyPoint3x4(new Vector3(p.Eye.x, p.Eye.y, child.m23));
             var local = s.ChildRotation ? Quaternion.Inverse(Quaternion.Euler(0, 0, angle)) *
                 Quaternion.Euler(0, 0, p.Angle) : Quaternion.identity;
@@ -150,8 +159,9 @@ internal static partial class DecoBatch
             lockRotation = s.LockRotation;
             zoom = p.Zoom;
             angle = p.Angle;
-            positionX = s.Position.x;
-            positionY = s.Position.y;
+            var position = s.World;
+            positionX = position.x;
+            positionY = position.y;
             parallaxX = s.Parallax.x;
             parallaxY = s.Parallax.y;
             ref readonly var m = ref p.Parent;
@@ -428,7 +438,7 @@ internal static partial class DecoBatch
         for (int i = 0; i < owner.Count; i++)
         {
             ref var s = ref owner.At(i);
-            if (s.Native is not null) continue;
+            if (!Draws(s)) continue;
             trees[Cohort(s)] ??= new Node[capacity * 2];
             keys[cursor] = s.Position.x - s.Position.x * s.Parallax.x;
             ids[cursor++] = i;
@@ -439,12 +449,13 @@ internal static partial class DecoBatch
 
     internal static void Envelope(ref Node node, in DecoState s, Shape image, int cohort, in Pose p)
     {
-        Vector2 at = cohort == ScreenRows ? Viewport(s, p.Aspect) : s.Position - s.Position * s.Parallax;
-        node.Min = node.Max = new Vector3(at.x, at.y, p.Parent.MultiplyPoint3x4(s.Position).z);
+        var position = s.World;
+        Vector2 at = cohort == ScreenRows ? Viewport(s, p.Aspect) : position - position * s.Parallax;
+        node.Min = node.Max = new Vector3(at.x, at.y, p.Parent.MultiplyPoint3x4(position).z);
         node.Low = node.High = cohort == ScreenRows ? Vector2.zero : s.Parallax;
         float reach = Reach(s, image, p.Parent);
         // Rounding in placement grows with its distance from the origin.
-        node.Reach = s.Position.magnitude * .00001f + (s.Position * s.Parallax).magnitude * .000004f + .003f;
+        node.Reach = position.magnitude * .00001f + (position * s.Parallax).magnitude * .000004f + .003f;
         if (s.LockScale) node.Zoomed = reach;
         else node.Reach += reach;
     }
@@ -525,7 +536,7 @@ internal static partial class DecoBatch
                     node.Max = row.Fixed.Max;
                     node.Low = node.High = s.Parallax;
                     // Account for cancellation in (eye - position) * parallax.
-                    float error = (Abs(s.Position.x * s.Parallax.x) + Abs(s.Position.y * s.Parallax.y)) * .000004f + .001f;
+                    float error = (Abs(s.World.x * s.Parallax.x) + Abs(s.World.y * s.Parallax.y)) * .000004f + .001f;
                     node.Min.x -= error; node.Min.y -= error; node.Min.z -= error;
                     node.Max.x += error; node.Max.y += error; node.Max.z += error;
                 }

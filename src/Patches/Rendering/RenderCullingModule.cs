@@ -279,8 +279,16 @@ public sealed class RenderCullingModule : IPotatoModule
     private static bool listening, cull, failed;
     private static float padding;
 
-    public void Apply(Harmony harmony, PotatoContext ctx) => Install(harmony);
-    public void OnResetCaches() => Reset();
+    public void Apply(Harmony harmony, PotatoContext ctx)
+    {
+        Install(harmony);
+        ParticleOpacity.Install(harmony);
+    }
+    public void OnResetCaches()
+    {
+        Reset();
+        ParticleOpacity.Prune();
+    }
 
     // One dispatcher, including when either module runs by itself.
     internal static void Install(Harmony harmony)

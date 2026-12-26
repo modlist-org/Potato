@@ -34,7 +34,13 @@ internal sealed partial class DecoStore
 
     private static void LeaseStatic(scrDecorationManager __instance)
     {
-        Current?.FollowEdits();
+        if (Current is { } store && ReferenceEquals(store.manager, __instance))
+        {
+            store.FollowEdits();
+            store.FollowPlanets();
+            store.PlaceMasks();
+            store.PlaceObjects();
+        }
         if (scanned is not null || Current != null || VirtualTileRuntime.Active || !ADOBase.isScnGame ||
             ADOBase.isLevelEditor || ADOBase.isInternalLevel || !ADOBase.controller.disableV15Features) return;
         var game = ADOBase.customLevel;

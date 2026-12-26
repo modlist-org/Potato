@@ -18,14 +18,19 @@ internal struct DecoState
     internal Sprite Sprite;
     internal Vector2 Start, Position, Pivot, Crop, Scale, Multiplier, TextureScale;
     internal Vector2 Parallax, Offset, Tile;
+    // The position of the followed planet.
+    internal Vector2 Anchor;
     internal float StartRotation, Rotation, Opacity;
     internal Color Color;
     internal DecPlacementType Placement;
     internal int Floor, Depth, Layer, SortingLayer, Order;
     internal bool Visible, ForceHide, LockRotation, LockScale, Smooth, Legacy;
     internal bool ChildPosition, ChildRotation, ChildScale, CanSwap;
+    // A floor object, which has its own renderer, and one whose order follows its tile.
+    internal bool External, Sync;
     internal DecorationBlendMode Blend;
     internal MaskingType Mask;
+    internal readonly Vector2 World => Position + Anchor;
 }
 
 internal sealed partial class DecoStore
@@ -154,11 +159,12 @@ internal sealed partial class DecoStore
         ref var s = ref states[id];
         if (s.Native is not null) { s.Native.SetDepth(depth); return; }
         if (s.Depth == depth) return;
-        Order(ref s, depth);
+        if (s.Sync) { s.Depth = depth; SyncDepth(ref s); }
+        else Order(ref s, depth);
         Mark(id, DecoDirty.Order);
     }
 
-    // Preflight keeps mask sources and hidden rows that a mask switch would show native.
+    // Preflight keeps native: mask sources that change their mask settings, and hidden rows that a mask switch would show.
     internal void SetMask(int id, MaskingType type)
     {
         ref var s = ref states[id];
@@ -191,7 +197,7 @@ internal sealed partial class DecoStore
         if (replay) replayFile = DecorationImageField.Get<string>(s.Source);
         try { manager.CreateDecoration(s.Source, out _); }
         finally { creating = previous; replayFile = null; }
-        if (all.Count != end + 1 || all[end] is not scrVisualDecoration d)
+        if (all.Count != end + 1 || all[end] is not { } d || d is not scrVisualDecoration && !s.External)
             throw new InvalidOperationException("Decoration prefab did not produce an image");
         if (!bulk && index != end)
         {
@@ -211,24 +217,27 @@ internal sealed partial class DecoStore
                 list.Insert(before, d);
             }
         }
-        if (replay) Replay(d, in s);
+        if (replay) Replay(id, d, in s);
+        RemoveObject(id);
         DecoBatch.Remove(id);
         initial[id] = default;
         s = new DecoState { Source = s.Source, Native = d };
         return d;
     }
 
-    private void Replay(scrVisualDecoration d, in DecoState s)
+    private void Replay(int id, scrDecoration d, in DecoState s)
     {
-        if (d.smoothing != s.Smooth || !ReferenceEquals(d.spriteRenderer?.sprite, s.Sprite))
+        var visual = d as scrVisualDecoration;
+        if (visual && (visual.smoothing != s.Smooth || !ReferenceEquals(visual.spriteRenderer?.sprite, s.Sprite)))
         {
-            d.smoothing = s.Smooth;
+            visual.smoothing = s.Smooth;
             TextureManager.CustomSprite image = null;
             if (s.Sprite is not null)
                 foreach (var item in manager.imageHolder.customSprites.Values)
                     if (ReferenceEquals(item?.sprite, s.Sprite)) { image = item; break; }
-            d.SetSprite(image);
+            visual.SetSprite(image);
         }
+        if (d is scrObjectDecoration floor) objects?[id]?.Replay(floor, s.Opacity);
         d.textureScaleMultiplier = s.TextureScale;
         d.croppedPivotOffset = s.Crop;
         d.parallaxOffset = s.Offset;
@@ -244,7 +253,7 @@ internal sealed partial class DecoStore
         d.SetDepth(s.Depth);
         d.SetColor(s.Color);
         d.SetOpacity(s.Opacity);
-        d.SetMaskingType(s.Mask);
+        if (visual) visual.SetMaskingType(s.Mask);
         d.SetVisible(s.Visible && !s.ForceHide);
     }
 }
