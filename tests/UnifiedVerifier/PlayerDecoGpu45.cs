@@ -639,6 +639,8 @@ public static partial class PlayerCheck
         Check((bool)AccessTools.Method(typeof(DecoBatch), "ProgramReady").Invoke(null, null), "decoration programs");
         foreach (var (field, count) in new[] { ("smallPrograms", 8), ("blendCellPrograms", 6), ("hwBlendPrograms", 8) })
             Check(AccessTools.Field(typeof(DecoBatch), field).GetValue(null) is Shader[] shaders && shaders.Length == count, field);
+        Check(AccessTools.Field(typeof(FilterFusion), "join").GetValue(null) is Material join && join && join.passCount == 32 * 3 + 1,
+            "expected 32 filter combinations with three rounding modes and movie blur");
         Check(AccessTools.Field(typeof(FilterFusion), "joins").GetValue(null) is Dictionary<int, int> runs && runs.Count > 0,
             "no specialized filter passes passed the pixel test");
         Check(AccessTools.Field(typeof(MotionPasses), "material").GetValue(null) is Material blur && blur &&

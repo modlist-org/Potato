@@ -19,6 +19,13 @@ internal sealed partial class VirtualFixture
             Console.WriteLine("Native image decoder NOT RUN: no PotatoNative.dll");
             return;
         }
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            int group = NativeCodec.Group(12);
+            if (group == 1 && NativeCodec.Group(0) != 1) throw new Exception("CPU group restore failed");
+            if (group < 0) throw new Exception("CPU group unavailable in native library or OS");
+            Console.WriteLine($"CPU group {(group == 1 ? "apply/restore" : "ineligible topology or affinity")} PASS");
+        }
         var random = new System.Random(71);
         int same = 0, refused = 0;
         foreach (int color in new[] { 2, 3, 6 })

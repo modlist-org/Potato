@@ -7,7 +7,7 @@ namespace Potato;
 
 // Keeps the game on processors that share one L3 cache while a chart plays. The script, render and driver threads hand each
 // frame over several times, which takes longer between two caches. Only for processors made of equal groups.
-// Loading keeps all processors. CPU sets, unlike an affinity mask, leave the last word to Windows.
+// Windows uses CPU sets, Linux uses affinity masks and macOS uses a shared-cache hint.
 internal static unsafe class CoreGroup
 {
     [DllImport("kernel32")] private static extern bool GetSystemCpuSetInformation(byte* sets, int size, out int needed, IntPtr process, uint flags);
@@ -19,30 +19,47 @@ internal static unsafe class CoreGroup
     private const int Least = 12, Caches = 2;
     private static readonly IntPtr self = new(-1);
     private static uint[] ids;
-    private static bool on;
+    private static bool on, unavailable;
 
     internal static void Enter()
     {
-        if (on || Application.platform != RuntimePlatform.WindowsPlayer) return;
-        ids ??= Find();
-        if (ids.Length == 0) return;
-        // Someone else's choice stays.
-        if (!GetProcessDefaultCpuSets(self, null, 0, out int chosen) || chosen != 0) return;
-        fixed (uint* first = ids) on = SetProcessDefaultCpuSets(self, first, ids.Length);
+        if (on || unavailable) return;
+        try
+        {
+            if (Application.platform != RuntimePlatform.WindowsPlayer)
+            {
+                int result = NativeCodec.Group(Least);
+                on = result == 1;
+                if (result < 0) Warn();
+                return;
+            }
+            ids ??= Equal() ? Pick() : Array.Empty<uint>();
+            if (ids.Length == 0) return;
+            // Someone else's choice stays.
+            if (!GetProcessDefaultCpuSets(self, null, 0, out int chosen) || chosen != 0) return;
+            fixed (uint* first = ids) on = SetProcessDefaultCpuSets(self, first, ids.Length);
+            if (!on) Warn();
+        }
+        catch (Exception ex) { Warn(ex.Message); }
     }
 
     internal static void Leave()
     {
         if (!on) return;
-        on = false;
-        SetProcessDefaultCpuSets(self, null, 0);
+        try
+        {
+            bool restored = Application.platform == RuntimePlatform.WindowsPlayer
+                ? SetProcessDefaultCpuSets(self, null, 0) : NativeCodec.Group(0) == 1;
+            on = !restored;
+            if (!restored) Warn("Could not restore thread placement.");
+        }
+        catch (Exception ex) { Warn(ex.Message); }
     }
 
-    private static uint[] Find()
+    private static void Warn(string reason = "Keeping the system scheduler.")
     {
-        try { return Equal() ? Pick() : Array.Empty<uint>(); }
-        // Older systems do not have these functions.
-        catch (EntryPointNotFoundException) { return Array.Empty<uint>(); }
+        unavailable = true;
+        Main.Warn($"Shared-cache scheduling unavailable: {reason}");
     }
 
     // Whether all L3 caches have one size. A processor with one larger cache has its own rules in Windows.

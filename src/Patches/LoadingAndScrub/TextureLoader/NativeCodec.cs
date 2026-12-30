@@ -16,6 +16,8 @@ internal static unsafe class NativeCodec
     internal static bool Available => Enabled && Calls.Ready;
 
     private delegate int NumberCall();
+    private delegate int GroupCall(int least);
+    internal static int Group(int least) => Calls.Group?.Invoke(least) ?? -1;
     private delegate int PngCall(byte* file, int length, int width, int height, int kind, int step, byte* pixels, int wide, int high);
     private delegate int JpegCall(byte* file, int length, int width, int height, int step, byte* pixels, int wide, int high);
     private delegate int BlockCall(byte* pixels, int width, int step, byte* blocks, int first, int last, int bc7);
@@ -38,6 +40,7 @@ internal static unsafe class NativeCodec
         internal static readonly JpegCall Jpeg;
         internal static readonly BlockCall Blocks;
         internal static readonly NumberCall Taken;
+        internal static readonly GroupCall Group;
         internal static readonly IntPtr Uploaded;
 
         static Calls()
@@ -52,6 +55,7 @@ internal static unsafe class NativeCodec
                 Blocks = Call<BlockCall>(library, "potato_blocks");
                 Taken = Call<NumberCall>(library, "potato_taken");
                 Uploaded = find(library, "potato_uploaded");
+                Group = Call<GroupCall>(library, "potato_group");
                 Ready = Png != null && Jpeg != null && Blocks != null && Taken != null && Uploaded != IntPtr.Zero;
             }
             catch (Exception) { }

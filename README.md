@@ -106,7 +106,9 @@ The native libraries (`PotatoNative.dll`, `.so` and `.dylib`) are optional and m
 bash native/build.sh
 ```
 
-macOS may refuse a library that came through a browser. Potato then leaves it alone.
+Linux and macOS also use these libraries for shared-cache scheduling during play. Windows uses CPU Sets directly.
+This requires multiple equal L3 groups with at least 12 logical processors each. macOS treats placement as a hint.
+Without an eligible CPU or library, the system scheduler stays in control. macOS may refuse a downloaded library.
 
 ## License
 
