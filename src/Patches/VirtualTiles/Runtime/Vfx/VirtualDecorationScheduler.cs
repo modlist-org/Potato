@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Potato;
 
-// Song time includes pitch; Decode durations are in real seconds.
+// Times are on the store's tween clock, in seconds.
 internal struct VirtualTween
 {
     internal Vector4 From, To;
@@ -509,7 +509,7 @@ internal sealed class VirtualDecorationScheduler
         lanes[slot] = new VirtualTween { From = from, To = to, Start = start, Duration = duration, Ease = ease };
     }
 
-    internal void Tick(double song)
+    internal void Tick(double clock)
     {
         if (seeking)
         {
@@ -532,7 +532,7 @@ internal sealed class VirtualDecorationScheduler
         }
         if (logical != null && count != 0)
         {
-            time = song;
+            time = clock;
             evaluate ??= Evaluate;
             results ??= new DecoDirty[live.Length];
             // The pool may still be reading rows for a view.
@@ -547,7 +547,7 @@ internal sealed class VirtualDecorationScheduler
             int id = live[i];
             var result = logical == null ? OnMain : results[i];
             if ((result & Plain) != 0) DecoBatch.Note(id, result & DecoDirty.All);
-            else if ((result & OnMain) != 0) TickNative(id, Native(id), song, ref factor);
+            else if ((result & OnMain) != 0) TickNative(id, Native(id), clock, ref factor);
             else if ((result & DecoDirty.All) != 0) logical.Mark(id, result & DecoDirty.All);
             if ((result & OnMain) != 0 ? pending[id] != 0 : (result & Unfinished) != 0) live[remaining++] = id;
         }

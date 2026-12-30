@@ -41,9 +41,10 @@ internal sealed partial class EditorDocument
         next.Floors.SetDefaults(Facade);
         var token = next.Stop.Token;
         bool lend = Lends;
+        var copier = EventData.Copier();
         next.Work = Task.Run(() =>
         {
-            Prepare(next.Floors, state, state, 0, true, lend, All);
+            Prepare(next.Floors, state, state, 0, true, lend, copier, All);
             next.Floors.CompileEditor(0, clock, token);
             next.Floors.CompilePlay();
             token.ThrowIfCancellationRequested();

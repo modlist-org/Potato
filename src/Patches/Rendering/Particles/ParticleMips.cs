@@ -9,7 +9,7 @@ using UnityEngine.Rendering;
 namespace Potato;
 
 // Chart images have no mipmaps, so a large image on many small particles misses the GPU texture cache on almost every
-// pixel. Particles get a copy with mipmaps, but only of images that are BC3: "Compress chart images" already accepts a
+// pixel. Particles get a copy with mipmaps, but only of compressed images: "Compress chart images" already accepts a
 // small loss there. Any other image stays exact.
 internal static unsafe class ParticleMips
 {
@@ -19,7 +19,7 @@ internal static unsafe class ParticleMips
         internal int Width, Height, Levels;
         internal byte[][] Blocks;
         internal int Waiting;
-        internal bool Failed;
+        internal bool Failed, Bc7;
         internal volatile bool Dropped;
         internal Task Encoding;
         internal readonly HashSet<Material> Users = new();
@@ -46,14 +46,15 @@ internal static unsafe class ParticleMips
         if (__instance.isPreview) return;
         var material = __instance.particleRenderer.sharedMaterial;
         if (!material || material.mainTexture is not Texture2D source || !source || source.mipmapCount != 1 ||
-            source.graphicsFormat != GraphicsFormat.RGBA_DXT5_UNorm) return;
+            source.graphicsFormat is not (GraphicsFormat.RGBA_DXT5_UNorm or GraphicsFormat.RGBA_BC7_UNorm)) return;
         var tiling = __instance.sourceLevelEvent.Get<Vector2>("randomTextureTiling");
         int cells = Math.Max(1, (int)Math.Max(tiling.x, tiling.y));
         int levels = Levels(source.width, source.height, cells);
         if (levels < 2 || !Supported()) return;
         if (!made.TryGetValue((source, levels), out var mips))
         {
-            made[(source, levels)] = mips = new Mips { Source = source, Width = source.width, Height = source.height, Levels = levels };
+            made[(source, levels)] = mips = new Mips { Source = source, Width = source.width, Height = source.height, Levels = levels,
+                Bc7 = source.graphicsFormat == GraphicsFormat.RGBA_BC7_UNorm };
             queue.Enqueue(mips);
             if (!pumping) Camera.onPreCull += Pump;
             pumping = true;
@@ -199,12 +200,12 @@ internal static unsafe class ParticleMips
         for (int i = 1; i < mips.Levels; i++)
         {
             if (mips.Dropped) return;
-            mips.Blocks[i] = Encode(mips.Blocks[i], mips.Width >> i, mips.Height >> i);
+            mips.Blocks[i] = Encode(mips.Blocks[i], mips.Width >> i, mips.Height >> i, mips.Bc7);
         }
     }
 
     // A level whose sides are not multiples of 4 repeats its last row and column to fill the blocks.
-    internal static byte[] Encode(byte[] pixels, int width, int height)
+    internal static byte[] Encode(byte[] pixels, int width, int height, bool bc7 = false)
     {
         int w = width + 3 & ~3, h = height + 3 & ~3;
         var full = pixels;
@@ -217,7 +218,7 @@ internal static unsafe class ParticleMips
                         ((uint*)b)[y * w + x] = ((uint*)a)[Math.Min(y, height - 1) * width + Math.Min(x, width - 1)];
         }
         var blocks = new byte[w * h];
-        fixed (byte* from = full, to = blocks) NativeCodec.Encode((IntPtr)from, w, 4, (IntPtr)to, 0, h / 4);
+        fixed (byte* from = full, to = blocks) NativeCodec.Encode((IntPtr)from, w, 4, (IntPtr)to, 0, h / 4, bc7);
         return blocks;
     }
 

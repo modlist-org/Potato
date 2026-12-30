@@ -724,6 +724,33 @@ internal sealed partial class VirtualFixture
         Project(d);
         Project(d, true);
         Check(State() == shared, "shared Play differs from a rebuild");
+        // Play borrows the track events of the document. After an edit they must still match those of a fresh start.
+        string State2(EditorDocument doc)
+        {
+            var text = new System.Text.StringBuilder();
+            foreach (var c in doc.Store.Commands)
+                text.Append($"{c.FloorId} {c.Type} {c.StartTime:R} {c.Duration:R} {(c.SourceId < 0 ? -1 : doc.Store.Materialize(c.SourceId).floor)};");
+            foreach (var r in doc.Store.Ranges) text.Append($"{r.Lo} {r.Hi} {r.Offset.x:R} {r.Opacity:R};");
+            return text.ToString();
+        }
+        string played = State2(d);
+        Project(d);
+        var insert = d.Begin(d.Revision, LogicalSelection.Range(10, 10), true);
+        insert.Splice(10, 0, new[] { 30f });
+        Commit(d, insert);
+        Project(d, true);
+        string moved = State2(d);
+        d.WriteTemp(path + ".edited", d.Revision, default);
+        using (var fresh = (EditorDocument)Open(path + ".edited"))
+        {
+            Project(fresh);
+            Project(fresh, true);
+            Check(moved != played && moved == State2(fresh), "Play after an edit differs from a fresh start");
+        }
+        Project(d);
+        Commit(d, d.History(false));
+        Project(d, true);
+        Check(State2(d) == played, "Play after an undo differs");
         File.WriteAllText(path, Chart(",\"editorOnly\":true"));
         using var only = (EditorDocument)Open(path);
         Project(only);

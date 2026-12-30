@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using TMPro;
 using UnityEngine.TextCore;
@@ -16,6 +17,7 @@ internal static class LigatureRecords
 
     internal static void Patch(Harmony harmony)
     {
+        PatchKerning(harmony);
         var update = AccessTools.DeclaredMethod(typeof(TMP_FontAsset), "UpdateGSUBFontFeaturesForNewGlyphIndex");
         if (update == null) return;
         search ??= (Action<TMP_FontAsset, uint>)update.CreateDelegate(typeof(Action<TMP_FontAsset, uint>));
@@ -51,4 +53,36 @@ internal static class LigatureRecords
     }
 
     private static void End(bool __state) => needed = __state;
+
+    // In the twelve Source Han Sans fonts of the game none of these glyphs, all Hangul syllables and Han characters
+    // among them, starts a kerning pair or carries a mark. A search makes the font engine free the table of the last
+    // font and read this one, only to find nothing.
+    private const uint FirstPlain = 1829, LastPlain = 58973, LastSyllable = 58782;
+    private static Func<TMP_FontAsset, uint, uint> glyphOf;
+    private static MethodInfo[] searches;
+
+    private static void PatchKerning(Harmony harmony)
+    {
+        static MethodInfo Find(string name, params Type[] types) => AccessTools.DeclaredMethod(typeof(TMP_FontAsset), name, types);
+        var update = Find("UpdateGPOSFontFeaturesForNewlyAddedGlyphs");
+        var glyph = Find("GetGlyphIndex", typeof(uint));
+        searches = new[] { Find("UpdateGlyphAdjustmentRecords"), Find("UpdateDiacriticalMarkAdjustmentRecords") };
+        if (update == null || glyph == null || Array.IndexOf(searches, null) >= 0) return;
+        glyphOf = (Func<TMP_FontAsset, uint, uint>)glyph.CreateDelegate(typeof(Func<TMP_FontAsset, uint, uint>));
+        harmony.Patch(update, prefix: new HarmonyMethod(AccessTools.DeclaredMethod(typeof(LigatureRecords), nameof(Kern))));
+    }
+
+    private static bool Kern(TMP_FontAsset __instance, List<uint> ___m_GlyphIndexListNewlyAdded)
+    {
+        if (___m_GlyphIndexListNewlyAdded == null || ___m_GlyphIndexListNewlyAdded.Count == 0) return true;
+        foreach (uint glyph in ___m_GlyphIndexListNewlyAdded)
+            if (glyph < FirstPlain || glyph > LastPlain) return true;
+        var source = __instance.sourceFontFile;
+        if (!source || !source.name.StartsWith("SourceHanSans", StringComparison.Ordinal) ||
+            glyphOf(__instance, 0xD7A3) != LastSyllable) return true;
+        foreach (var search in searches)
+            if (Harmony.GetPatchInfo(search)?.Owners.Count > 0) return true;
+        ___m_GlyphIndexListNewlyAdded.Clear();
+        return false;
+    }
 }

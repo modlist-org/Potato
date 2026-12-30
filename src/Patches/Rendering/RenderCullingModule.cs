@@ -38,6 +38,7 @@ public sealed class RenderCullingModule : IPotatoModule
     public void OnResetCaches()
     {
         Restore();
+        ScreenCopy.Release();
         failed = false;
         bool active = RenderGuard.Active<RenderCullingModule>();
         if (!active) Main.RenderRestoreHook -= Restore;

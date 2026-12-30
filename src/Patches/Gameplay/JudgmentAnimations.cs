@@ -331,16 +331,17 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
     private static void Animate()
     {
         if (playing.Count + fading.Count + hands.Count == 0) return;
-        float dt = (DOTween.useSmoothDeltaTime ? Time.smoothDeltaTime : Time.deltaTime) * DOTween.timeScale;
+        float frame = Time.deltaTime;
+        float dt = (DOTween.useSmoothDeltaTime ? Time.smoothDeltaTime : frame) * DOTween.timeScale;
         if (dt <= 0)
         {
-            if (Time.deltaTime > 0)
+            if (frame > 0)
                 for (int i = playing.Count - 1; i >= 0; --i)
                 {
                     var label = playing[i];
                     var mesh = label.mesh;
                     if (!mesh || mesh.dead) { StopAt(i); continue; }
-                    if (label.owned && (Timer(mesh) += Time.deltaTime) > 1.25f)
+                    if (label.owned && (Timer(mesh) += frame) > 1.25f)
                     {
                         mesh.dead = true;
                         Kill(label.transform, false);
@@ -363,7 +364,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
                 label.transform.localScale = label.ScaleAt(label.age);
                 label.Rescale();
             }
-            if (label.owned && (Timer(mesh) += Time.deltaTime) > 1.25f)
+            if (label.owned && (Timer(mesh) += frame) > 1.25f)
             {
                 mesh.dead = true;
                 Kill(label.transform, false);

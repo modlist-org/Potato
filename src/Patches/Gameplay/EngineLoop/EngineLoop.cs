@@ -100,6 +100,7 @@ internal static class EngineLoop
             case 2:
                 FilterChain.Prepare();
                 SmoothPlanets.Prepare();
+                Chain.Prepare();
                 break;
         }
     }
@@ -116,6 +117,7 @@ internal static class EngineLoop
             Active = true;
             IdleUi.Check();
             IdleScripts.Pause();
+            CoreGroup.Enter();
             int workers = JobsUtility.JobWorkerCount;
             // Physical floors are real renderers, and culling them does fill every worker.
             if (workers > Workers && VirtualTileRuntime.Ready)
@@ -132,11 +134,14 @@ internal static class EngineLoop
         PlayerLoopSystem.UpdateFunction before, PlayerLoopSystem.UpdateFunction after)
     {
         bool hooked = false;
+        Chain chain = null;
         var loop = source;
         loop.subSystemList = (PlayerLoopSystem[])source.subSystemList.Clone();
         for (int i = 0; i < loop.subSystemList.Length; i++)
         {
             ref var phase = ref loop.subSystemList[i];
+            bool plain = phase.updateDelegate == null && phase.updateFunction == IntPtr.Zero && phase.loopConditionFunction == IntPtr.Zero;
+            if (!plain) chain = null;
             if (phase.subSystemList == null) continue;
             var steps = new List<PlayerLoopSystem>(phase.subSystemList.Length + 2);
             foreach (var step in phase.subSystemList)
@@ -144,6 +149,14 @@ internal static class EngineLoop
                 bool engine = step.updateDelegate == null && step.type?.Namespace == "UnityEngine.PlayerLoop";
                 string name = step.type?.Name;
                 if (engine && (unused.Contains(name) || noBodies && physics3D.Contains(name))) continue;
+                if (step.updateDelegate != null && step.updateFunction == IntPtr.Zero && step.loopConditionFunction == IntPtr.Zero &&
+                    step.subSystemList == null)
+                {
+                    if (chain == null) steps.Add(new PlayerLoopSystem { type = step.type, updateDelegate = (chain = new Chain()).Run });
+                    chain.Add(step.updateDelegate);
+                    continue;
+                }
+                chain = null;
                 bool render = engine && name == "FinishFrameRendering";
                 if (render) steps.Add(new PlayerLoopSystem { type = typeof(EngineLoop), updateDelegate = before });
                 steps.Add(step);
@@ -151,8 +164,52 @@ internal static class EngineLoop
                 hooked |= render;
             }
             phase.subSystemList = steps.ToArray();
+            if (!plain) chain = null;
         }
         return hooked ? loop : default;
+    }
+
+    // Neighbouring managed steps, also across phases, in one call from the engine. As there, an error ends only its own step.
+    private sealed class Chain
+    {
+        // UniTask adds 32 steps that almost never have work. An empty queue leaves its step without any effect.
+        private static readonly AccessTools.FieldRef<object, int>
+            queued = Counter("ContinuationQueue", "actionListCount", 0x115AFEB5),
+            running = Counter("PlayerLoopRunner", "tail", 0x9351C8F7);
+        private readonly List<(PlayerLoopSystem.UpdateFunction Run, object Queue, AccessTools.FieldRef<object, int> Count)> steps = new();
+
+        internal static void Prepare() => _ = queued;
+
+        private static AccessTools.FieldRef<object, int> Counter(string type, string field, uint body)
+        {
+            var queue = Type.GetType($"Cysharp.Threading.Tasks.Internal.{type}, UniTask");
+            var run = queue == null ? null : AccessTools.DeclaredMethod(queue, "RunCore");
+            return run != null && LoadingIL.BodyHash(run) == body && RenderGuard.Exclusive(run) &&
+                RenderGuard.Exclusive(AccessTools.DeclaredMethod(queue, "Run"))
+                ? AccessTools.FieldRefAccess<object, int>(AccessTools.DeclaredField(queue, field)) : null;
+        }
+
+        internal void Add(PlayerLoopSystem.UpdateFunction run)
+        {
+            var queue = run.GetInvocationList().Length == 1 && run.Method.Name == "Run" ? run.Target : null;
+            steps.Add((run, queue, queue?.GetType().FullName switch
+            {
+                "Cysharp.Threading.Tasks.Internal.ContinuationQueue" => queued,
+                "Cysharp.Threading.Tasks.Internal.PlayerLoopRunner" => running,
+                _ => null
+            }));
+        }
+
+        internal void Run()
+        {
+            for (int i = 0; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                if (step.Count != null && step.Count(step.Queue) == 0) continue;
+                try { step.Run(); }
+                catch (Exception ex) { Debug.LogException(ex); }
+            }
+        }
     }
 
     // After every script and canvas, so a pause or level exit is undone before the next frame starts.
@@ -189,6 +246,7 @@ internal static class EngineLoop
     private static void Release()
     {
         Active = false;
+        CoreGroup.Leave();
         if (stockWorkers != 0 && JobsUtility.JobWorkerCount == Workers) JobsUtility.JobWorkerCount = stockWorkers;
         stockWorkers = 0;
         End();

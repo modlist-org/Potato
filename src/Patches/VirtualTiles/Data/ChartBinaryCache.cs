@@ -40,6 +40,8 @@ internal sealed class ChartBinaryCache
         using var bytes = new MemoryStream();
         using var writer = new BinaryWriter(bytes);
         writer.Write(Format);
+        // Rows hold event numbers of the installed game.
+        writer.Write(typeof(ADOFAI.LevelEventType).Module.ModuleVersionId.ToByteArray());
         writer.Write(editor);
         writer.Write(name);
         writer.Write(length);
@@ -158,9 +160,10 @@ internal sealed class ChartBinaryCache
                 bytes = new byte[input.Length];
                 if (input.Read(bytes, 0, bytes.Length) != bytes.Length) return false;
             }
-            if (Key() == null || !Starts(bytes, key)) return false;
             int end = bytes.Length - 8;
-            if (BitConverter.ToUInt64(bytes, end) != Hash(bytes, end)) return false;
+            // The workers of Key do not need this thread, so check both files at the same time.
+            var sum = Task.Run(() => Hash(bytes, end));
+            if (Key() == null || !Starts(bytes, key) || BitConverter.ToUInt64(bytes, end) != sum.Result) return false;
             using var stream = new MemoryStream(bytes, 0, end, false);
             using var reader = new BinaryReader(stream);
             stream.Position = key.Length;
@@ -202,14 +205,17 @@ internal sealed class ChartBinaryCache
             {
                 int rows = Size(1000000);
                 list.Capacity = rows;
+                int at = (int)stream.Position;
                 for (int i = rows; i > 0; i--)
                 {
-                    var row = new ActionRef { Floor = reader.ReadInt32(), Ordinal = reader.ReadInt32(),
-                        TypeId = reader.ReadInt32(), Length = Size(32 << 20) };
-                    row.Offset = stream.Position;
+                    if (end - at < 16) return false;
+                    var row = new ActionRef { Floor = BitConverter.ToInt32(bytes, at), Ordinal = BitConverter.ToInt32(bytes, at + 4),
+                        TypeId = BitConverter.ToInt32(bytes, at + 8), Length = BitConverter.ToInt32(bytes, at + 12), Offset = at += 16 };
+                    if ((uint)row.Length > 32 << 20 || row.Length > end - at) return false;
                     list.Add(row);
-                    stream.Position += row.Length;
+                    at += row.Length;
                 }
+                stream.Position = at;
             }
             if (stream.Position != end) return false;
             // The time only orders the cleanup. Windows refuses it while another load replaces the file.

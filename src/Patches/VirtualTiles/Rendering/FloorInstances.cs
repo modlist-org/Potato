@@ -235,25 +235,24 @@ internal sealed class FloorPage
             for (int i = word * 32; i < Math.Min(word * 32 + 32, Count); i++)
             {
                 ref var s = ref Slots[i];
-                if (s.Shown) Add(s.BodyCenter, s.BodyExtent);
-                if (s.LightOn) Add(s.LightCenter, s.LightExtent);
+                for (int part = s.Shown ? 0 : 1; part < (s.LightOn ? 2 : 1); part++)
+                {
+                    ref var center = ref part == 0 ? ref s.BodyCenter : ref s.LightCenter;
+                    ref var extent = ref part == 0 ? ref s.BodyExtent : ref s.LightExtent;
+                    float x = center.x, y = center.y, z = center.z, ex = extent.x, ey = extent.y, ez = extent.z;
+                    // Cover float rounding of the shader's own transform.
+                    float pad = .001f + 1e-6f * ((x < 0 ? -x : x) + (y < 0 ? -y : y) + (z < 0 ? -z : z) + ex + ey + ez);
+                    ex += pad; ey += pad; ez += pad;
+                    if (x - ex < x0) x0 = x - ex;
+                    if (y - ey < y0) y0 = y - ey;
+                    if (z - ez < z0) z0 = z - ez;
+                    if (x + ex > x1) x1 = x + ex;
+                    if (y + ey > y1) y1 = y + ey;
+                    if (z + ez > z1) z1 = z + ez;
+                }
             }
             Min[word] = new Vector3(x0, y0, z0);
             Max[word] = new Vector3(x1, y1, z1);
-
-            void Add(in Vector3 center, in Vector3 extent)
-            {
-                float x = center.x, y = center.y, z = center.z, ex = extent.x, ey = extent.y, ez = extent.z;
-                // Cover float rounding of the shader's own transform.
-                float pad = .001f + 1e-6f * ((x < 0 ? -x : x) + (y < 0 ? -y : y) + (z < 0 ? -z : z) + ex + ey + ez);
-                ex += pad; ey += pad; ez += pad;
-                if (x - ex < x0) x0 = x - ex;
-                if (y - ey < y0) y0 = y - ey;
-                if (z - ez < z0) z0 = z - ez;
-                if (x + ex > x1) x1 = x + ex;
-                if (y + ey > y1) y1 = y + ey;
-                if (z + ez > z1) z1 = z + ez;
-            }
         }
         BoundsDirty = 0;
         var min = Min[0];

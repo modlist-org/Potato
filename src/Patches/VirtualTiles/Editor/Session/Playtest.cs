@@ -107,6 +107,24 @@ internal sealed partial class EditorSession
         return changed == 0;
     }
 
+    private const int ManyFiles = 128;
+    // The files of all loaded images were checked in this frame.
+    private (int Frame, TextureManager Holder, string Directory) seen;
+
+    internal static bool Fresh(TextureManager holder, string key, string path) =>
+        Current is { } session && ReferenceEquals(session.seen.Holder, holder) && session.seen.Frame == Time.frameCount &&
+        path == Path.Combine(session.seen.Directory, key);
+
+    // For a step that asks for each image in turn.
+    internal static void CheckImages(TextureManager holder, string directory)
+    {
+        if (Current is not { } session || holder.customSprites.Count < ManyFiles) return;
+        var times = new List<(string Path, DateTime Time)>(holder.customSprites.Count);
+        foreach (var pair in holder.customSprites)
+            if (pair.Value != null) times.Add((Path.Combine(directory, pair.Key), pair.Value.fileLastModified));
+        if (Unchanged(times)) session.seen = (Time.frameCount, holder, directory);
+    }
+
     private sealed class PlayAssets
     {
         internal AssetGenerations Generations;
@@ -211,6 +229,7 @@ internal sealed partial class EditorSession
                 foreach (var pair in files) times.Add((pair.Key, pair.Value));
                 if (!Unchanged(times)) return false;
                 checkedFrame = Time.frameCount;
+                session.seen = (checkedFrame, holder, directory);
                 return true;
             }
             catch (Exception) { return false; }
@@ -357,7 +376,7 @@ internal sealed partial class EditorSession
         filter = GCS.filteredEvent;
         playAssets = null;
         Stage = EditorStage.StartingPlay;
-        Editor.StartCoroutine(Run(Attempt(false), ReturnToEdit));
+        Editor.StartCoroutine(Run(Attempt(false), ReturnToEdit, true));
     }
 
     private void CaptureAssets()
@@ -420,10 +439,7 @@ internal sealed partial class EditorSession
         if (Stage != EditorStage.StartingPlay) yield break;
         if (error != null) throw error;
         CheckSupport();
-        // Everything from here to the end of Play runs in one frame.
-        bool held = HoldCollections();
-        try { Enter(retry, clock); }
-        finally { if (held && GarbageCollector.GCMode == GarbageCollector.Mode.Disabled) GarbageCollector.GCMode = GarbageCollector.Mode.Enabled; }
+        Enter(retry, clock);
         if (Stage != EditorStage.StartingPlay) yield break;
         Editor.editorDifficultySelector.SetChangeable(false);
         Editor.buttonNoFail.interactable = Editor.buttonUnlockKeyLimiter.interactable = false;
@@ -439,12 +455,18 @@ internal sealed partial class EditorSession
     }
 
     // A collection of a large chart takes a quarter of a second here and frees little. GcPace collects in small steps once play begins.
+    // Run holds it for one step at a time, because a coroutine that the scene stops never cleans up.
     private static bool HoldCollections()
     {
         if (!Main.Settings.GcAndResourceSweepOpt || GcStutterManagerModule.HasConflict || !GarbageCollector.isIncremental || GarbageCollector.GCMode != GarbageCollector.Mode.Enabled ||
             GC.GetTotalMemory(false) > (long)SystemInfo.systemMemorySize << 18) return false;
         GarbageCollector.GCMode = GarbageCollector.Mode.Disabled;
         return true;
+    }
+
+    private static void ReleaseCollections()
+    {
+        if (GarbageCollector.GCMode == GarbageCollector.Mode.Disabled) GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
     }
 
     private void Enter(bool retry, EditorClock clock)
@@ -528,7 +550,7 @@ internal sealed partial class EditorSession
             if (Stage is not (EditorStage.Playing or EditorStage.PausedPlay)) yield break;
             Stage = EditorStage.StartingPlay;
             start = Math.Clamp(GCS.checkpointNum, 0, Document.Count - 1);
-            yield return Run(Attempt(true), ReturnToEdit);
+            yield return Run(Attempt(true), ReturnToEdit, true);
         }
         finally { transitioning(controller) = false; }
     }
@@ -548,7 +570,7 @@ internal sealed partial class EditorSession
         {
             if (Stage != EditorStage.Closing) Stage = EditorStage.Recovery;
             Report(Editor, ex);
-        }));
+        }, true));
     }
 
     private IEnumerator Return(Exception cause, bool played)

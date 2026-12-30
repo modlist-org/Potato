@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using ADOFAI;
 using HarmonyLib;
+using UnityEngine;
 
 namespace Potato;
 
@@ -50,7 +51,21 @@ public sealed class DecorationBuildQuadFixModule : IPotatoModule
     private static int bulkDepth, createDepth;
     private static bool suspended;
 
-    public void OnResetCaches() => Clear();
+    private static readonly AccessTools.FieldRef<scrVisualDecoration, Material> visualMeshMat =
+        AccessTools.FieldRefAccess<scrVisualDecoration, Material>("meshRendererMat");
+    private static readonly AccessTools.FieldRef<List<SpriteAlphaMask>> maskCache =
+        AccessTools.StaticFieldRefAccess<List<SpriteAlphaMask>>(AccessTools.DeclaredField(typeof(SpriteAlphaMaskUtils), "alphaMaskCache"));
+    private static readonly AccessTools.FieldRef<Dictionary<string, List<SpriteAlphaMask>>> taggedMaskCache =
+        AccessTools.StaticFieldRefAccess<Dictionary<string, List<SpriteAlphaMask>>>(AccessTools.DeclaredField(typeof(SpriteAlphaMaskUtils), "taggedAlphaMaskCache"));
+    private static readonly AccessTools.FieldRef<int> lastMaskCache =
+        AccessTools.StaticFieldRefAccess<int>(AccessTools.DeclaredField(typeof(SpriteAlphaMaskUtils), "lastCache"));
+    private static readonly List<LevelEvent> borderScratch = new();
+
+    public void OnResetCaches()
+    {
+        Clear();
+        borderScratch.Clear();
+    }
 
     public void Apply(Harmony harmony, PotatoContext ctx)
     {
@@ -58,7 +73,14 @@ public sealed class DecorationBuildQuadFixModule : IPotatoModule
         var manager = typeof(scrDecorationManager);
         harmony.Patch(AccessTools.DeclaredMethod(manager, "TryAddDecorationToDictionary", new[] { typeof(scrVisualDecoration) }),
             transpiler: Hook(nameof(ReplaceContains)));
-        harmony.Patch(AccessTools.DeclaredMethod(manager, "ClearDecorations", Type.EmptyTypes), prefix: Hook(nameof(Clear)));
+        harmony.Patch(AccessTools.DeclaredMethod(manager, "ClearDecorations", Type.EmptyTypes),
+            prefix: Hook(nameof(Clear)), postfix: Hook(nameof(ClearHitboxes)));
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "OnDestroy", Type.EmptyTypes),
+            postfix: Hook(nameof(CleanVisual)));
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(scnGame), "OnDestroy", Type.EmptyTypes),
+            postfix: Hook(nameof(ClearMaskCache)));
+        harmony.Patch(AccessTools.DeclaredMethod(manager, "UpdateBordersSizes", Type.EmptyTypes),
+            transpiler: Hook(nameof(ReuseBorderList)), finalizer: Hook(nameof(ReleaseBorderList)));
         harmony.Patch(AccessTools.DeclaredMethod(manager, "UpdateAlphaMaskCacheLateUpdate", Type.EmptyTypes),
             prefix: Hook(nameof(Invalidate)), finalizer: Hook(nameof(Invalidate)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scnGame), "UpdateDecorationObjects", new[] { typeof(bool) }),
@@ -191,5 +213,65 @@ public sealed class DecorationBuildQuadFixModule : IPotatoModule
             if (tag == null || ___taggedAlphaMaskCache.TryGetValue(tag, out var masks) && masks?.Count > 0) return true;
         __0.alphaMaskCache = new List<SpriteAlphaMask>();
         return false;
+    }
+
+    private static void ClearHitboxes(scrDecorationManager __instance) => __instance.hitboxCollidersToDecorations?.Clear();
+
+    // Vanilla OnDestroy calls Release() without Destroy() on spareRT1/2, and leaks HideAndDontSave meshRendererMat and its RenderTexture.
+    private static void CleanVisual(scrVisualDecoration __instance)
+    {
+        if (__instance.spareRT1) UnityEngine.Object.Destroy(__instance.spareRT1);
+        __instance.spareRT1 = null;
+        if (__instance.spareRT2) UnityEngine.Object.Destroy(__instance.spareRT2);
+        __instance.spareRT2 = null;
+        ref var mat = ref visualMeshMat(__instance);
+        var shared = __instance.meshRenderer ? __instance.meshRenderer.sharedMaterial : null;
+        if (shared && shared.mainTexture is RenderTexture rt && rt)
+        {
+            shared.mainTexture = null;
+            rt.Release();
+            UnityEngine.Object.Destroy(rt);
+        }
+        if (mat && mat != shared && mat.mainTexture is RenderTexture matRt && matRt)
+        {
+            mat.mainTexture = null;
+            matRt.Release();
+            UnityEngine.Object.Destroy(matRt);
+        }
+        if (mat) UnityEngine.Object.Destroy(mat);
+        mat = null;
+    }
+
+    private static void ClearMaskCache()
+    {
+        maskCache()?.Clear();
+        taggedMaskCache()?.Clear();
+        lastMaskCache() = -1;
+        SpriteAlphaMaskUtils.doRefreshMaskCache = false;
+    }
+
+    private static List<LevelEvent> BorrowBorderList()
+    {
+        borderScratch.Clear();
+        return borderScratch;
+    }
+
+    private static void ReleaseBorderList() => borderScratch.Clear();
+
+    private static IEnumerable<CodeInstruction> ReuseBorderList(IEnumerable<CodeInstruction> instructions)
+    {
+        var ctor = AccessTools.Constructor(typeof(List<LevelEvent>), Type.EmptyTypes);
+        int replaced = 0;
+        foreach (var c in instructions)
+        {
+            if (c.opcode == OpCodes.Newobj && Equals(c.operand, ctor))
+            {
+                c.opcode = OpCodes.Call;
+                c.operand = AccessTools.DeclaredMethod(typeof(DecorationBuildQuadFixModule), nameof(BorrowBorderList));
+                replaced++;
+            }
+            yield return c;
+        }
+        if (replaced != 1) throw new InvalidOperationException("Unexpected UpdateBordersSizes list IL");
     }
 }

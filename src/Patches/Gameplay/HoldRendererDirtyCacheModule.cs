@@ -20,6 +20,12 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         AccessTools.FieldRefAccess<scrHoldRenderer, scrFloor>("tailFloor");
     private static readonly AccessTools.FieldRef<scrHoldRenderer, float> Extension =
         AccessTools.FieldRefAccess<scrHoldRenderer, float>("extendAlp");
+    private static readonly AccessTools.FieldRef<scrHoldRenderer, LineRenderer> EndCircle =
+        AccessTools.FieldRefAccess<scrHoldRenderer, LineRenderer>("endCircle");
+    private static readonly AccessTools.FieldRef<scrLevelMaker, List<GameObject>> HoldObjects =
+        AccessTools.FieldRefAccess<scrLevelMaker, List<GameObject>>("holdGOs");
+    private static readonly AccessTools.FieldRef<scrLevelMaker, Material> SharedHoldMat =
+        AccessTools.FieldRefAccess<scrLevelMaker, Material>("holdMaterial");
 
     private sealed class State
     {
@@ -28,6 +34,8 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         internal Material material;
         internal scrFloor head, start, tail;
         internal Transform headAt, startAt, tailAt;
+        private FloorRenderer headSkin, tailSkin;
+        private Transform headSkinAt, tailSkinAt;
         internal bool geometry, color, fill, enabledKnown, enabled;
         internal Vector3 a, b, c, end;
         internal float widthA, widthC, tileSize, startScale, endScale, startSize, endSize;
@@ -35,6 +43,15 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         internal Color tint;
         internal float completion, startAlpha, endAlpha;
         internal Vector3[] circle;
+
+        internal float HeadWidth(scrFloor h) => Width(ref headSkin, ref headSkinAt, h.floorRenderer);
+        internal float TailWidth(scrFloor t) => Width(ref tailSkin, ref tailSkinAt, t.floorRenderer);
+
+        private static float Width(ref FloorRenderer known, ref Transform at, FloorRenderer skin)
+        {
+            if (!ReferenceEquals(known, skin)) (known, at) = (skin, skin.transform);
+            return at.localScale.x;
+        }
 
         internal void Invalidate() => geometry = color = fill = enabledKnown = false;
 
@@ -81,7 +98,7 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
     {
         static HarmonyMethod Patch(string name) => new(typeof(HoldRendererDirtyCacheModule), name);
         harmony.Patch(Method<scrHoldRenderer>("Update"), transpiler: Patch(nameof(Frame)));
-        harmony.Patch(Method<scrLevelMaker>("DrawHolds", typeof(bool)), prefix: Patch(nameof(CheckTopology)));
+        harmony.Patch(Method<scrLevelMaker>("DrawHolds", typeof(bool)), prefix: Patch(nameof(BeforeDrawHolds)));
         harmony.Patch(Method<scrHoldRenderer>("CreateMesh"), prefix: Patch(nameof(Invalidate)), transpiler: Patch(nameof(Create)));
         harmony.Patch(Method<scrHoldRenderer>("UpdateMesh"), prefix: Patch(nameof(Geometry)));
         harmony.Patch(Method<scrHoldRenderer>("UpdateColor", typeof(Color), typeof(float)), transpiler: Patch(nameof(ColorBody)));
@@ -97,6 +114,37 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
     private static void CheckTopology() => topologySafe =
         RenderGuard.Exclusive(Method<scrHoldRenderer>("CreateMesh")) &&
         RenderGuard.Exclusive(Method<scrLevelMaker>("DrawHolds", typeof(bool)));
+
+    private static void BeforeDrawHolds(scrLevelMaker __instance)
+    {
+        CheckTopology();
+        if (!VirtualTileRuntime.Live && __instance)
+            ReleaseHolds(HoldObjects(__instance), SharedHoldMat(__instance));
+    }
+
+    internal static void ReleaseHolds(List<GameObject> holdGos, Material sharedHoldMat)
+    {
+        if (holdGos == null || holdGos.Count == 0) return;
+        for (int i = 0; i < holdGos.Count; i++)
+        {
+            var go = holdGos[i];
+            if (!go) continue;
+            var hold = go.GetComponent<scrHoldRenderer>();
+            if (!hold) continue;
+            if (hold.m_mesh) { UnityEngine.Object.Destroy(hold.m_mesh); hold.m_mesh = null; }
+            if (hold.m_meshRenderer && hold.m_meshRenderer.sharedMaterial is { } mat && mat && mat != sharedHoldMat)
+            {
+                hold.m_meshRenderer.sharedMaterial = null;
+                UnityEngine.Object.Destroy(mat);
+            }
+            var circle = EndCircle(hold);
+            if (circle && circle.sharedMaterial is { } lineMat && lineMat)
+            {
+                circle.sharedMaterial = null;
+                UnityEngine.Object.Destroy(lineMat);
+            }
+        }
+    }
 
     public sealed class Topology
     {
@@ -213,7 +261,7 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         s.Bind(hold, head, tail);
         float size = scrController.instance.tileSize;
         Vector3 a = s.headAt.position, b = s.startAt.position, c = s.tailAt.position;
-        float left = head.floorRenderer.transform.localScale.x, right = tail.floorRenderer.transform.localScale.x;
+        float left = s.HeadWidth(head), right = s.TailWidth(tail);
         bool boundsDirty = !s.geometry || !Same(s.a, a) || !Same(s.b, b) || !Same(s.c, c);
         if (!boundsDirty && SameBits(s.widthA, left) && SameBits(s.widthC, right) && SameBits(s.tileSize, size) &&
             SameBits(s.startScale, start.radiusScale) && SameBits(s.endScale, tail.radiusScale) &&
@@ -292,12 +340,12 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         if (!bound) s = cache.GetOrCreateValue(hold);
         if (!fromUpdate) s.Invalidate();
         var tail = Tail(hold);
-        if (!hold.m_mesh || !hold.m_meshRenderer || !tail) return false;
+        if (!bound && (!hold.m_mesh || !hold.m_meshRenderer || !tail)) return false;
         var head = Head(hold);
         var start = hold.startFloor;
         if (!bound) s.Bind(hold, head, tail);
-        float left = s.geometry ? s.widthA : head.floorRenderer.transform.localScale.x;
-        float right = s.geometry ? s.widthC : tail.floorRenderer.transform.localScale.x;
+        float left = s.geometry ? s.widthA : s.HeadWidth(head);
+        float right = s.geometry ? s.widthC : s.TailWidth(tail);
         bool visible = !((head.opacity <= 0f || left <= 0f) && (tail.opacity <= 0f || right <= 0f));
         if (!s.enabledKnown || s.enabled != visible)
         {

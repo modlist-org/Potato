@@ -507,7 +507,7 @@ internal sealed class VirtualFloorProxyPool
         {
             if (editing)
             {
-                Store.ReadEditor(id, ADOFAI.LevelEventType.None, out var visual);
+                Borrower.Document.ReadEditor(id, ADOFAI.LevelEventType.None, out var visual);
                 decorationPose = visual.Pose;
             }
             else Store.Eval(id, time, out decorationPose);

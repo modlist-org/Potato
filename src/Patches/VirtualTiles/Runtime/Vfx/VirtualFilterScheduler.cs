@@ -226,7 +226,8 @@ internal sealed class VirtualFilterScheduler
     private void Set(Lane lane, Vector4 from, Vector4 to, double start, float duration, Ease ease)
     {
         if (duration <= 0) { lane.Write(to); return; }
-        lane.Tween = new VirtualTween { From = from, To = to, Start = start, Duration = duration, Ease = ease };
+        // Between equal values every curve gives the same. The lane still writes: something else may change the field meanwhile.
+        lane.Tween = new VirtualTween { From = from, To = to, Start = start, Duration = duration, Ease = from.Equals(to) ? Ease.Linear : ease };
         lane.Slot = count;
         active[count++] = lane;
     }
@@ -248,10 +249,10 @@ internal sealed class VirtualFilterScheduler
             Set(lane, new Vector4(initial, 0), new Vector4(cmd.Intensity, 0), start, duration, cmd.Ease);
             if (cmd.DisableOthers)
                 foreach (var pair in legacy)
-                    if (pair.Key != key && vfx.filterToComp[pair.Key])
+                    if (pair.Key != key && vfx.filterToComp[pair.Key] is var other && other)
                     {
                         Finish(pair.Value);
-                        vfx.filterToComp[pair.Key].enabled = false;
+                        other.enabled = false;
                     }
             return;
         }
@@ -295,13 +296,13 @@ internal sealed class VirtualFilterScheduler
         }
     }
 
-    internal void Tick(double song)
+    internal void Tick(double clock)
     {
         for (int i = count - 1; i >= 0; i--)
         {
             var lane = active[i];
             lane.Immediate = false;
-            lane.Write(lane.Tween.Sample(song, out bool complete));
+            lane.Write(lane.Tween.Sample(clock, out bool complete));
             if (complete) Remove(lane);
         }
     }

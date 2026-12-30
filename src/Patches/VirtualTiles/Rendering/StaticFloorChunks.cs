@@ -13,7 +13,7 @@ internal sealed partial class VirtualDrawBuffers
     private const int PageLimit = VirtualRenderLimits.Bodies / BoundsHierarchy.LeafSize;
     private readonly Page[] cache = new Page[PageLimit * 2], pages = new Page[PageLimit];
     private int pageCount, stamp, passStart;
-    private Vector4[] packedEdge, packedLocal;
+    private static Vector4[] packedEdge, packedLocal;
     private Material packed;
     private static Shader program;
     private static bool unavailable;
@@ -26,8 +26,8 @@ internal sealed partial class VirtualDrawBuffers
         checkedProgram = true;
         packed = Load(ref program, ref unavailable, FloorChunkProgram.Bundle, "floorchunk");
         if (!packed) return false;
-        packedEdge = new Vector4[ChunkVertices];
-        packedLocal = new Vector4[ChunkVertices];
+        packedEdge ??= new Vector4[ChunkVertices];
+        packedLocal ??= new Vector4[ChunkVertices];
         return true;
     }
 

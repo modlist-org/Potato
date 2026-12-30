@@ -17,12 +17,139 @@ internal sealed partial class VirtualFixture
         ImpliedFields(dir);
         ChangedFiles(dir);
         SavedCaches(dir);
+        ReadDuringRebuild(dir);
         CarriedClipboard(dir);
         DisabledRows(dir);
         LargeHistory(dir);
         PumpedProjection(dir);
         LoaderAndSaveOptimizations(dir);
         KeptEvents(dir);
+        KeptDecorations(dir);
+        FoundRows(dir);
+    }
+
+    // The game's decorations also stay, unless somebody else changed one in any way.
+    static void KeptDecorations(string dir)
+    {
+        string path = Path.Combine(dir, "kept-decorations.adofai");
+        string particle = "{\"floor\":3,\"eventType\":\"AddParticle\",\"decorationImage\":\"a.png\",\"tag\":\"p\",\"color\":{\"mode\":\"Gradient\",\"gradient1\":{" +
+            "\"alphaKeys\":[{\"time\":0,\"alpha\":1}],\"colorKeys\":[{\"time\":0,\"color\":\"ff0000ff\"}]}}}";
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", new[] { "{\"floor\":4,\"eventType\":\"Twirl\"}" },
+            new[] { Row("a", 1), Row("b", 2), Row("c", 3, ",\"parallax\":[0,0]").Replace("\"floor\":1", "\"floor\":2"), particle }.Concat(Enumerable.Repeat(Row("d", 4), 4096))));
+        using var d = (EditorDocument)Open(path);
+        Project(d);
+        static string Text(LevelEvent e) => $"{e.floor} {e.active} {e.visible} {e.locked} " +
+            string.Join(",", e.disabled.Select(p => p.Key + p.Value)) + string.Join(",", e.GetData().Select(p => p.Key + "=" + Value(p.Value)));
+        static string Value(object value) => value is ADOFAI.Editor.Models.SerializedMinMaxGradient g
+            ? $"{g.mode} {g.color1} {g.gradient1?.colorKeys?.FirstOrDefault().color}" : value?.ToString();
+        LevelEvent[] Edit(Action<IEditorEdit> change, string what)
+        {
+            var edit = d.Begin(d.Revision, LogicalSelection.Range(1, 1), true);
+            change(edit);
+            Commit(d, edit);
+            var now = d.Facade.decorations.ToArray();
+            foreach (int floor in now.Select(e => e.floor).Distinct())
+                for (int i = 0, n = d.CountRows(floor, E.None, true); i < n; i++)
+                {
+                    var row = d.RowAt(floor, E.None, true, i);
+                    if (row.Order < 8 || row.Order % 64 == 0)
+                        Check(Text(now[row.Order]) == Text(d.EditCopy(row.Key)), $"{what}: decoration {row.Order} differs from the document");
+                }
+            return now;
+        }
+        void Deeper(IEditorEdit edit)
+        {
+            long key = d.RowAt(2, E.AddDecoration, true, 0).Key;
+            var row = d.EditCopy(key);
+            row["depth"] = row.GetInt("depth") + 1;
+            edit.Put(key, -1, row, true);
+            edit.Put(key, 2, row, true);
+        }
+        var old = d.Facade.decorations.ToArray();
+        var now = Edit(Deeper, "edit");
+        Check(now.Length == 4100 && now[0] == old[0] && now[1] == old[1] && now[2] != old[2] && now[4099] == old[4099], "decorations kept by an edit");
+        void Foreign(string what, Action<LevelEvent> write, int at = 0)
+        {
+            var before = d.Facade.decorations[at];
+            Check(Edit(Deeper, "edit")[at] == before || at == 3, "decoration not kept before: " + what);
+            before = d.Facade.decorations[at];
+            write(before);
+            Check(Edit(Deeper, what)[at] != before, what + " kept");
+        }
+        Foreign("field", e => e["depth"] = 9);
+        Foreign("removed field", e => e.GetData().Remove("depth"));
+        Foreign("switch", e => e.disabled["depth"] = true);
+        Foreign("other switches", e =>
+        {
+            // As many writes as the table before it.
+            var table = EventData.Clone(e.disabled);
+            EventData.Entries(table)[0].Value ^= true;
+            e.disabled = table;
+        });
+        Foreign("other fields", e =>
+        {
+            var table = EventData.Clone(e.GetData());
+            EventData.Entries(table)[EventData.Find(table, "depth")].Value = 9;
+            EventData.Data(e) = table;
+        });
+        Foreign("hidden", e => e.visible = false);
+        Foreign("locked", e => e.locked = true);
+        Foreign("inactive", e => e.active = false);
+        Foreign("fake", e => e.isFake = true);
+        Foreign("gradient", e => ((ADOFAI.Editor.Models.SerializedMinMaxGradient)e["color"]).gradient1.Value.colorKeys[0].color = "00ff00ff", 3);
+        now = d.Facade.decorations.ToArray();
+        var state = AccessTools.Field(typeof(EditorDocument), "current");
+        var list = AccessTools.Field(state.FieldType, "Decorations");
+        object rows = list.GetValue(state.GetValue(d));
+        var after = Edit(e => e.Splice(4, 0, new[] { 90f }), "tile behind the decorations");
+        Check(ReferenceEquals(rows, list.GetValue(state.GetValue(d))) && after[0] == now[0] && after[2] == now[2], "decorations before a new tile");
+        after = Edit(e => e.Splice(2, 0, new[] { 90f, 0f }), "tile before a decoration");
+        Check(after[0] == now[0] && after[2] == now[2] && after[2].floor == 4 && after[3].floor == 5, "moved decorations");
+        Edit(e => e.Splice(4, 1, Array.Empty<float>()), "deleted tile");
+        for (int i = 0; i < 3; i++) Commit(d, d.History(false));
+        Check(d.Facade.decorations.Take(4).Select(e => e.floor).SequenceEqual(new[] { 1, 1, 2, 3 }), "decorations after undo");
+        for (int i = 0; i < 3; i++) Commit(d, d.History(true));
+        Check(d.Facade.decorations.Take(4).Select(e => e.floor).SequenceEqual(new[] { 1, 1, 4, 4 }), "decorations after redo");
+        Console.WriteLine("Decorations kept by edits PASS");
+    }
+
+    // A search starts at the last hit, so the order of the searches must not matter.
+    static void FoundRows(string dir)
+    {
+        string path = Path.Combine(dir, "found.adofai");
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", Enumerable.Range(1, 9000).SelectMany(i => i % 3 == 0
+            ? new[] { $"{{\"floor\":{i},\"eventType\":\"Twirl\"}}" } : new[] { $"{{\"floor\":{i},\"eventType\":\"Flash\"}}", $"{{\"floor\":{i},\"eventType\":\"MoveCamera\"}}" }),
+            Enumerable.Range(0, 300).Select(i => Row("d" + i, i)), 9000));
+        using var d = Open(path);
+        Project(d);
+        var rows = new List<(EditorRow Row, bool Decoration)>();
+        for (int i = 1; i <= 9000; i += 97)
+            for (int j = 0, n = d.CountRows(i, E.None, false); j < n; j++)
+            {
+                var row = d.RowAt(i, E.None, false, j);
+                Check(row.Order == j && row.Key == d.RowAt(i, row.Type, false, 0).Key && row.Type == d.EditCopy(row.Key).eventType, "row " + i);
+                rows.Add((row, false));
+            }
+        for (int i = 0; i < 300; i += 7) rows.Add((d.RowAt(1, E.None, true, i), true));
+        var random = new Random(5);
+        for (int i = 0; i < 2000; i++)
+        {
+            var (row, decoration) = rows[random.Next(rows.Count)];
+            var found = d.EditCopy(row.Key);
+            Check(found.floor == row.Floor && found.eventType == row.Type && (!decoration || found.GetInt("depth") == row.Order), "found row");
+        }
+        // Forwards, backwards and mixed with an insert.
+        var edit = d.Begin(d.Revision, LogicalSelection.Range(1, 1), true);
+        var kept = Enumerable.Range(0, 300).ToList();
+        foreach (int i in new[] { 5, 6, 7, 250, 249, 100, 0, 299 })
+        {
+            edit.Remove(d.RowAt(1, E.None, true, i).Key);
+            kept.Remove(i);
+            if (i == 7) edit.Remove(d.RowAt(1, E.Flash, false, 0).Key);
+        }
+        Commit(d, edit);
+        Check(d.Facade.decorations.Select(e => e.GetInt("depth")).SequenceEqual(kept) && d.CountRows(1, E.None, false) == 1, "removed rows");
+        Console.WriteLine("Found editor rows PASS");
     }
 
     // An edit keeps the game's events of all other rows, but not one that somebody else changed.
@@ -205,6 +332,24 @@ internal sealed partial class VirtualFixture
         WaitForCache(path);
         File.Delete(bin);
         Console.WriteLine("Caches of saves PASS");
+    }
+
+    // Decorations that stick to a tile read it in every frame, also while a worker rewrites the tiles.
+    static void ReadDuringRebuild(string dir)
+    {
+        string path = Path.Combine(dir, "rebuild.adofai");
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", new[] { "{\"floor\":3,\"eventType\":\"Twirl\"}" }, new string[0], 100000));
+        using var d = Open(path);
+        Project(d);
+        using var edit = d.Begin(d.Revision, LogicalSelection.Range(1, 1), true);
+        edit.SetAngle(1, 90);
+        var job = d.Commit(edit, Clock(d), default, (_, _) => { }, e => throw e);
+        Check(job.MoveNext(), "rebuild on a worker");
+        d.ReadEditor(100000, E.None, out var during);
+        Run(job);
+        d.ReadEditor(100000, E.None, out var after);
+        Check(during.Pose.Position == after.Pose.Position && during.Pose.Color == after.Pose.Color, "tile read during a rebuild");
+        Console.WriteLine("Tiles read during a rebuild PASS");
     }
 
     static void ChangedFiles(string dir)

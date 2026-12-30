@@ -49,6 +49,9 @@ internal sealed partial class VirtualFixture
                     Check(d.Status == LoadResult.Successful && Raw(d.Settings), "raw control characters: " + d.Reason);
             Check(Raw(StreamingChartLoader.ScanSettingsOnly(path)), "raw control characters in the level list");
             Check(Raw(((Dictionary<string, object>)FastJsonParser.Parse(raw))["settings"]), "raw control characters in the whole chart");
+            // The level list shows a chart with a byte that is not UTF-8, as the stock list does.
+            File.WriteAllBytes(path, System.Text.Encoding.GetEncoding(28591).GetBytes("{\"settings\":{\"version\":13,\"artist\":\"caf\xe9\"},\"actions\":[]}"));
+            Check(Equals(VirtualTileModule.Settings(path)["artist"], "caf" + (char)0xfffd), "level list and a byte that is not UTF-8");
             foreach (string mark in new[] { "\t", "\x01" })
             {
                 string cut = raw.Substring(0, raw.IndexOf(mark) + 1);
@@ -445,6 +448,21 @@ internal sealed partial class VirtualFixture
                 double held = Show(s, 5000 + i, 10 + i * dt, pitch, cal, false);
                 s.Eval(1, held, out p);
                 Check(Near(p.Opacity, Math.Min(1, (float)(i * dt) / duration), 2e-3f), "held arrival must follow real time");
+            }
+        }
+
+        // The clock of decorations and filters follows the frames while the audio clock steps back, and a seek counts from its own moment.
+        using (var s = Track(TrackAnimationType.None, TrackAnimationType2.None, pitch))
+        {
+            s.Seek(5, 1, sink, cal);
+            Check(Near((float)s.TweenClock, 1 / pitch), "seek clock");
+            s.Anchor(100000);
+            for (int i = 1; i < 60; i++)
+            {
+                double song = 1 + i * dt * pitch - (i % 7 == 0 ? .01 : 0);
+                s.SetFrame(s.VisualTime(song, true), (float)(100000 + i * dt), 100000 + i * dt, pitch, cal, 0, 0, false);
+                s.Advance(song, sink);
+                Check(Near((float)(s.TweenClock - 1 / pitch), (float)(i * dt), 1e-5f), "tween clock left the frame time");
             }
         }
 

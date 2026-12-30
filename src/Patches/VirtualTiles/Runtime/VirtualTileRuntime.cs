@@ -368,7 +368,8 @@ internal static class VirtualTileRuntime
         var ctrl = ADOBase.controller;
         var tracker = scrVfxPlus.instance.vTrackerFloat;
         float now = Time.time;
-        Store.SetFrame(TimeNow, now, now, c.song.pitch, scrConductor.calibration_i,
+        // Time.time loses precision in a long session.
+        Store.SetFrame(TimeNow, now, Time.timeAsDouble, c.song.pitch, scrConductor.calibration_i,
             tracker ? tracker.output : 0, ctrl.currentSeqID, ctrl.paused);
     }
 

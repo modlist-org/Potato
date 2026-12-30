@@ -79,6 +79,8 @@ internal sealed partial class EditorDocument : IEditorDocument
         internal E Type => Later?.Type ?? value?.eventType ?? E.Twirl;
         // Good for the type, floor and switches of a row, without building its table.
         internal LevelEvent Outline => value ?? Later?.Outline ?? Value;
+        // What exists of a row without building its table.
+        internal LevelEvent Built => value ?? Later?.Outline;
         internal bool Active => Outline == null || Outline.active && Outline.info.isActive;
 
         internal Item(int floor, long key, LevelEvent value = null, byte[] raw = null, Later later = null) =>
@@ -257,42 +259,64 @@ internal sealed partial class EditorDocument : IEditorDocument
             return i < 0 ? ~i - 1 : i;
         }
 
+        // Where the last search ended. A command on many rows asks for neighbors.
+        private int near, nearPage = -1;
+
         internal Item Find(long key, out int floor, out bool decoration, out int order)
         {
             if (key == 0) throw new ArgumentOutOfRangeException(nameof(key));
-            decoration = true;
-            for (int i = 0; i < Decorations.Count; i++)
-                if (Decorations[i].Key == key)
-                {
-                    order = i; floor = Decorations[i].Floor;
-                    return Decorations[i];
-                }
             decoration = false;
-            for (int i = 0; i < Pages.Count; i++)
+            if ((uint)nearPage < (uint)Pages.Count && FindIn(nearPage, key, out var found, out floor, out order)) return found;
+            order = DecorationIn(near - 128, near + 128, key);
+            if (order < 0) order = DecorationIn(0, Decorations.Count, key);
+            if (order >= 0)
             {
-                var p = Pages[i];
-                long n = key - p.Base;
-                if ((ulong)n < (ulong)p.Length && p.Has((int)n) && p.Key((int)n) == key)
-                {
-                    floor = First[i] + (int)n; order = 0;
-                    return new Item((int)n, key);
-                }
-                foreach (var pair in p.Replaced)
-                    if (pair.Value == key)
-                    {
-                        floor = First[i] + pair.Key; order = 0;
-                        return new Item(pair.Key, key);
-                    }
-                for (int j = 0; j < p.Rows.Count; j++)
-                {
-                    var row = p.Rows[j];
-                    if (row.Key != key) continue;
-                    floor = First[i] + row.Floor;
-                    order = j - p.Lower(row.Floor);
-                    return row;
-                }
+                decoration = true;
+                near = order; nearPage = -1;
+                floor = Decorations[order].Floor;
+                return Decorations[order];
             }
+            for (int i = 0; i < Pages.Count; i++)
+                if (FindIn(i, key, out found, out floor, out order)) { nearPage = i; return found; }
             throw new KeyNotFoundException("Unknown editor row " + key);
+        }
+
+        private int DecorationIn(int first, int end, long key)
+        {
+            end = Math.Min(end, Decorations.Count);
+            for (int i = Math.Max(first, 0); i < end; i++) if (Decorations[i].Key == key) return i;
+            return -1;
+        }
+
+        private bool FindIn(int i, long key, out Item found, out int floor, out int order)
+        {
+            var p = Pages[i];
+            long n = key - p.Base;
+            order = 0;
+            if ((ulong)n < (ulong)p.Length && p.Has((int)n) && p.Key((int)n) == key)
+            {
+                floor = First[i] + (int)n;
+                found = new Item((int)n, key);
+                return true;
+            }
+            foreach (var pair in p.Replaced)
+                if (pair.Value == key)
+                {
+                    floor = First[i] + pair.Key;
+                    found = new Item(pair.Key, key);
+                    return true;
+                }
+            for (int j = 0; j < p.Rows.Count; j++)
+            {
+                found = p.Rows[j];
+                if (found.Key != key) continue;
+                floor = First[i] + found.Floor;
+                order = j - p.Lower(found.Floor);
+                return true;
+            }
+            found = default;
+            floor = 0;
+            return false;
         }
 
         // Future references use raw coordinates. Earlier references consume the committed offset.
@@ -381,6 +405,12 @@ internal sealed partial class EditorDocument : IEditorDocument
             return type is E.None or E.Twirl ? 1 : 0;
         }
         int first = page.Lower(offset);
+        if (type == E.None)
+        {
+            n = page.Lower(offset + 1) - first;
+            if ((uint)index < (uint)n) result = page.Rows[first + index].Row(floor, index);
+            return n;
+        }
         for (int j = first; j < page.Rows.Count && page.Rows[j].Floor == offset; j++)
         {
             var row = page.Rows[j];

@@ -336,7 +336,7 @@ internal static partial class DecoBatch
 
         // Runs on worker threads. Only Unity's thread-safe matrix functions are reachable here;
         // rows that need the camera are left to the main thread.
-        internal unsafe Hit Trace(in DecoState s, Shape image, in Pose p, Plane* planes, ref Quad previous)
+        internal unsafe Hit Trace(in DecoState s, Shape image, in Pose p, Plane* planes, in Sides view, ref Quad previous)
         {
             if (original || screen) return Hit.Deferred;
             World(p, out float worldX, out float worldY);
@@ -344,7 +344,7 @@ internal static partial class DecoBatch
             if (!Place(p, worldX, worldY, out float x, out float y, out float w))
             {
                 q = DecoBatch.Corners(s, image, p);
-                if (!Intersects(q, planes)) return Hit.Outside;
+                if (!Intersects(q, planes, view.Upright)) return Hit.Outside;
             }
             else
             {
@@ -353,14 +353,25 @@ internal static partial class DecoBatch
                 float reach = radius + ((x < 0 ? -x : x) + (y < 0 ? -y : y) + (w < 0 ? -w : w)) * .000002f;
                 bool inside = true;
                 float* f = (float*)planes;
-                for (int i = 0; i < 6; i++, f += 4)
+                if (view.Upright)
                 {
-                    float distance = f[0] * x + f[1] * y + f[2] * w + f[3];
-                    if (distance + reach < -.001f) return Hit.Outside;
-                    if (!(distance > reach)) inside = false;
+                    double u = view.Xx * x + view.Xy * y + view.X, v = view.Yx * x + view.Yy * y + view.Y, d = view.Zz * w + view.Z;
+                    if (u < 0) u = -u;
+                    if (v < 0) v = -v;
+                    if (d < 0) d = -d;
+                    double near = reach + .001;
+                    if (u - view.Width > near || v - view.Height > near || d - view.Depth > near) return Hit.Outside;
+                    inside = view.Width - u > reach && view.Height - v > reach && view.Depth - d > reach;
                 }
+                else
+                    for (int i = 0; i < 6; i++, f += 4)
+                    {
+                        float distance = f[0] * x + f[1] * y + f[2] * w + f[3];
+                        if (distance + reach < -.001f) return Hit.Outside;
+                        if (!(distance > reach)) inside = false;
+                    }
                 Expand(x, y, w, out q);
-                if (!inside && !Intersects(q, planes)) return Hit.Outside;
+                if (!inside && !Intersects(q, planes, view.Upright)) return Hit.Outside;
             }
             return Store(ref previous, q);
         }
@@ -490,7 +501,8 @@ internal static partial class DecoBatch
         {
             ref var s = ref owner.At(i);
             if (!Draws(s)) continue;
-            trees[Cohort(s)] ??= new Node[capacity * 2];
+            // A smaller chart never uses a tree.
+            if (n > FlatRows) trees[Cohort(s)] ??= new Node[capacity * 2];
             keys[cursor] = s.Position.x - s.Position.x * s.Parallax.x;
             ids[cursor++] = i;
         }
@@ -511,12 +523,35 @@ internal static partial class DecoBatch
         else node.Reach += reach;
     }
 
-    internal static unsafe bool Outside(in Node node, int cohort, in Pose p, Plane[] planes)
+    // The view of a 2D camera has three pairs of opposite planes, and only the last pair looks along z.
+    // Then each pair is one axis, and the distance from its middle decides both planes.
+    internal struct Sides
     {
-        fixed (Plane* first = planes) return Outside(node, cohort, p, first);
+        internal bool Upright;
+        internal double Xx, Xy, X, Width, Yx, Yy, Y, Height, Zz, Z, Depth;
+
+        internal unsafe Sides(Plane[] planes)
+        {
+            fixed (Plane* first = planes)
+            {
+                float* f = (float*)first;
+                Upright = f[0] == -f[4] && f[1] == -f[5] && f[2] == 0 && f[6] == 0 &&
+                    f[8] == -f[12] && f[9] == -f[13] && f[10] == 0 && f[14] == 0 &&
+                    f[16] == 0 && f[17] == 0 && f[20] == 0 && f[21] == 0 && f[18] == -f[22];
+                (Xx, Xy, Yx, Yy, Zz) = (f[0], f[1], f[8], f[9], f[18]);
+                X = ((double)f[3] - f[7]) * .5; Width = ((double)f[3] + f[7]) * .5;
+                Y = ((double)f[11] - f[15]) * .5; Height = ((double)f[11] + f[15]) * .5;
+                Z = ((double)f[19] - f[23]) * .5; Depth = ((double)f[19] + f[23]) * .5;
+            }
+        }
     }
 
-    private static unsafe bool Outside(in Node node, int cohort, in Pose p, Plane* first)
+    internal static unsafe bool Outside(in Node node, int cohort, in Pose p, Plane[] planes)
+    {
+        fixed (Plane* first = planes) return Outside(node, cohort, p, first, new Sides(planes).Upright);
+    }
+
+    private static unsafe bool Outside(in Node node, int cohort, in Pose p, Plane* first, bool upright)
     {
         if (cohort == LeafRows || cohort == ScreenRows && !p.Affine) return false;
         float lx = node.Min.x, ly = node.Min.y, lz = node.Min.z, hx = node.Max.x, hy = node.Max.y, hz = node.Max.z;
@@ -547,10 +582,7 @@ internal static partial class DecoBatch
             hx += pad; hy += pad; hz += pad;
         }
         float* f = (float*)first;
-        if (f[0] == -f[4] && f[1] == -f[5] && f[2] == 0 && f[6] == 0 &&
-            f[8] == -f[12] && f[9] == -f[13] && f[10] == 0 && f[14] == 0 &&
-            f[16] == 0 && f[17] == 0 && f[20] == 0 && f[21] == 0 && f[18] == -f[22] &&
-            float.IsFinite(lx + ly + lz + hx + hy + hz))
+        if (upright && float.IsFinite(lx + ly + lz + hx + hy + hz))
         {
             if (f[0] == 1 && f[1] == 0)
             {
@@ -722,6 +754,7 @@ internal static partial class DecoBatch
         private int[] list;
         private int mask, used, dirtyCount, scanned;
         private bool cameraChanged, moved;
+        private Sides sides;
         private Matrix4x4 clip;
         private Pose last;
 
@@ -779,6 +812,7 @@ internal static partial class DecoBatch
                 // Row 2 gives the sort distance. Without x and y in it, only the depth of a page matters.
                 Flatten(depthSort && matrix.m20 == 0 && matrix.m21 == 0 && matrix.m30 == 0 && matrix.m31 == 0 && matrix.m32 == 0);
                 GeometryUtility.CalculateFrustumPlanes(clip, planes);
+                sides = new Sides(planes);
             }
             if (flat) Scan(cameraChanged || moved);
             DecoGpuStats.End(DecoGpuStats.Stage.Query);
@@ -823,7 +857,6 @@ internal static partial class DecoBatch
             Occlude();
             DecoGpuStats.End(DecoGpuStats.Stage.Occlude);
             ShareGrabs();
-            MergeSoft();
             dirtyCount = 0;
         }
 
@@ -885,7 +918,7 @@ internal static partial class DecoBatch
                     ref var s = ref owner.At(id);
                     var image = rows[id].Image;
                     if ((changes[id] & ~DecoDirty.Color) != 0 || !line.Current(pose)) line.Compile(s, image, pose, basis);
-                    var hit = (1 << line.Layer & mask) == 0 ? Hit.Outside : line.Trace(s, image, pose, first, ref quads[id]);
+                    var hit = (1 << line.Layer & mask) == 0 ? Hit.Outside : line.Trace(s, image, pose, first, sides, ref quads[id]);
                     hits[i] = hit is Hit.Same or Hit.Moved ? Rewrite(id, hit, out written[i]) : hit;
                 }
         }
@@ -912,7 +945,7 @@ internal static partial class DecoBatch
             ref var node = ref tree[n];
             if ((node.Mask & mask) == 0) return;
             DecoGpuStats.Visited++;
-            if (Outside(node, cohort, pose, first)) return;
+            if (Outside(node, cohort, pose, first, sides.Upright)) return;
             if (n >= capacity) { Test(node.Id, cohort, first); return; }
             Visit(tree, n * 2, cohort, first);
             Visit(tree, n * 2 + 1, cohort, first);
@@ -928,7 +961,7 @@ internal static partial class DecoBatch
             ref var row = ref rows[id];
             DecoGpuStats.Tested++;
             Quad q = cohort == FixedRows ? row.Fixed : Evaluate(id);
-            if (!Intersects(q, first)) return false;
+            if (!Intersects(q, first, sides.Upright)) return false;
             bool moved = Store(ref quads[id], q) == Hit.Moved;
             if (index[id] == 0)
             {
@@ -952,7 +985,7 @@ internal static partial class DecoBatch
 
     internal static unsafe bool Intersects(in Quad q, Plane[] planes)
     {
-        fixed (Plane* first = planes) return Intersects(q, first);
+        fixed (Plane* first = planes) return Intersects(q, first, new Sides(planes).Upright);
     }
 
     // True when the quad contains the point halfway between two opposite pairs of side planes.
@@ -971,14 +1004,11 @@ internal static partial class DecoBatch
         return ab > 0 && bc > 0 && cd > 0 && da > 0 || ab < 0 && bc < 0 && cd < 0 && da < 0;
     }
 
-    private static unsafe bool Intersects(in Quad q, Plane* planes)
+    private static unsafe bool Intersects(in Quad q, Plane* planes, bool upright)
     {
         int partial = 0;
         float* f = (float*)planes;
-        if (f[0] == -f[4] && f[1] == -f[5] && f[2] == 0 && f[6] == 0 &&
-            f[8] == -f[12] && f[9] == -f[13] && f[10] == 0 && f[14] == 0 &&
-            f[16] == 0 && f[17] == 0 && f[20] == 0 && f[21] == 0 && f[18] == -f[22] &&
-            float.IsFinite(q.A.x + q.B.x + q.C.x + q.D.x + q.A.y + q.B.y + q.C.y + q.D.y + q.A.z + q.B.z + q.C.z + q.D.z))
+        if (upright && float.IsFinite(q.A.x + q.B.x + q.C.x + q.D.x + q.A.y + q.B.y + q.C.y + q.D.y + q.A.z + q.B.z + q.C.z + q.D.z))
         {
             float da, db, dc, dd;
             if (f[0] == 1 && f[1] == 0) { da = q.A.x; db = q.B.x; dc = q.C.x; dd = q.D.x; }

@@ -13,7 +13,7 @@ namespace Potato;
 // left behind follow those of the latest one, and take only the room that leaves.
 internal static class CacheWriter
 {
-    // Smaller files decode about as fast as a cache file opens. Of the decoded pixels: BC3 has a quarter of their size.
+    // Smaller files decode about as fast as a cache file opens. Of the decoded pixels: compressed ones have a quarter of their size.
     internal const int Smallest = 256 << 10;
     private const long Budget = 512L << 20;
     // One queue per load, the latest last. None is empty.
@@ -37,20 +37,32 @@ internal static class CacheWriter
     internal static unsafe void Add(Texture2D texture, string path, long length, TexturePrefetch.Image request = null)
     {
         if (!TextureCache.Enabled || !texture.isReadable || texture.mipmapCount != 1 ||
-            texture.format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24 or TextureFormat.DXT5)) return;
+            texture.format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24 or TextureFormat.DXT5 or TextureFormat.BC7)) return;
         var file = new FileInfo(path);
         var raw = texture.GetRawTextureData<byte>();
-        bool packed = texture.format == TextureFormat.DXT5;
+        bool packed = TexturePrefetch.Image.Compressed(texture.format);
         long minimum = packed ? Smallest / 4 : Smallest;
-        if (raw.Length < minimum || !file.Exists || file.Length != length || copied + raw.Length > Budget) return;
-        var pixels = Marshal.AllocHGlobal(raw.Length);
-        Buffer.MemoryCopy(NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(raw), (void*)pixels, raw.Length, raw.Length);
+        if (raw.Length < minimum || !file.Exists || file.Length != length) return;
         lock (queue)
         {
+            if (copied + raw.Length > Budget) return;
             copied += raw.Length;
-            Enqueue(new TexturePrefetch.Image { Path = path, Length = length, Time = file.LastWriteTimeUtc.Ticks,
-                Width = texture.width, Height = texture.height, Format = texture.format, Packed = packed, Pixels = pixels,
-                Padded = packed && request is { Padded: true }, Use = request?.Use ?? default });
+        }
+        IntPtr pixels = IntPtr.Zero;
+        try
+        {
+            pixels = Marshal.AllocHGlobal(raw.Length);
+            Buffer.MemoryCopy(NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(raw), (void*)pixels, raw.Length, raw.Length);
+            lock (queue)
+                Enqueue(new TexturePrefetch.Image { Path = path, Length = length, Time = file.LastWriteTimeUtc.Ticks,
+                    Width = texture.width, Height = texture.height, Format = texture.format, Packed = packed, Pixels = pixels,
+                    Padded = packed && request is { Padded: true }, Use = request?.Use ?? default });
+        }
+        catch
+        {
+            if (pixels != IntPtr.Zero) Marshal.FreeHGlobal(pixels);
+            lock (queue) copied -= raw.Length;
+            throw;
         }
     }
 
@@ -99,9 +111,12 @@ internal static class CacheWriter
 
     private static readonly AccessTools.FieldRef<scrController> controller =
         AccessTools.StaticFieldRefAccess<scrController>(AccessTools.Field(typeof(scrController), "_instance"));
+    private static readonly AccessTools.FieldRef<UnityEngine.Object, IntPtr> cachedPtr =
+        AccessTools.FieldRefAccess<UnityEngine.Object, IntPtr>("m_CachedPtr");
 
-    // A level that the stock loader took over has no virtual runtime. These only read fields, which any thread may do.
-    private static bool Playing => VirtualTileRuntime.Running || controller() is { gameworld: true, paused: false } level && level;
+    // Reads managed fields directly to avoid calling UnityEngine.Object.op_Implicit off the main thread.
+    private static bool Playing => VirtualTileRuntime.Running ||
+        controller() is { gameworld: true, paused: false } level && Volatile.Read(ref cachedPtr(level)) != IntPtr.Zero;
 
     private static void Run()
     {

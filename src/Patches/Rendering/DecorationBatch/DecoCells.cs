@@ -41,12 +41,19 @@ internal static partial class DecoBatch
             return;
         }
         var images = new Dictionary<int, Texture2D>();
+        var kept = new HashSet<int>();
         for (int id = 0; id < store.Count; id++)
-            if (rows[id].Owned && store.At(id).Sprite is { } sprite && sprite && sprite.texture is var texture &&
-                !cellSlots.ContainsKey(texture.GetInstanceID())) images[texture.GetInstanceID()] = texture;
-        if (cells && (!cells.IsCreated() || cellColumns + images.Count > CellLimit && images.Count != 0))
         {
-            // Another chart. Its images need the room, and the ones that both show are scanned again.
+            if (!rows[id].Owned || store.At(id).Sprite is not { } sprite || !sprite) continue;
+            var texture = sprite.texture;
+            int key = texture.GetInstanceID();
+            if (!cellSlots.ContainsKey(key)) images[key] = texture;
+            else if (cellMeta.ContainsKey(key)) kept.Add(key);
+        }
+        if (cells && (!cells.IsCreated() || cellColumns + images.Count > CellLimit && images.Count != 0 && kept.Count * 2 < cellColumns))
+        {
+            // Another chart. Its images need the room, and the ones that both show are scanned again. In a chart with more images
+            // than the sheet holds, a new one is drawn from all of its pixels instead.
             ReleaseCells();
             CreateCells(store);
             return;
@@ -75,6 +82,7 @@ internal static partial class DecoBatch
             Object.Destroy(cells);
         }
         cells = null;
+        ReleaseCellScratch();
     }
 
     private static void ApplyCellInfo(DecoStore store)
@@ -108,6 +116,8 @@ internal static partial class DecoBatch
         if (cellColumns == CellLimit || texture.mipmapCount != 1 || texture.anisoLevel > 1) return 0;
         var sheet = cells;
         int column = cellColumns++;
+        // The lookup costs a little for each pixel that shows. Compressed images are cheap to read and need more empty cells to gain.
+        int enough = OpaqueCells * OpaqueCells * (TexturePrefetch.Image.Compressed(texture.format) ? 5 : 2) / 8;
         var target = Cells(opaqueProgram, texture);
         Graphics.CopyTexture(target, 0, 0, 0, 0, OpaqueCells, OpaqueCells, sheet, 0, 0, column % CellColumns * OpaqueCells, column / CellColumns * OpaqueCells);
         cellRequests++;
@@ -139,7 +149,7 @@ internal static partial class DecoBatch
                 opaqueRects = parts.Rects;
             }
             var trim = maxX >= minX ? new RectInt(minX, minY, maxX - minX + 1, maxY - minY + 1) : default;
-            if (empty >= OpaqueCells * OpaqueCells / 4) cellSlots[key] = column + 1;
+            if (empty >= enough) cellSlots[key] = column + 1;
             cellMeta[key] = new CellMeta
             {
                 Ready = true,

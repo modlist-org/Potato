@@ -45,6 +45,7 @@ internal sealed unsafe class EventRowReader
 
     private readonly Dictionary<int, Plan> plans = new();
     private readonly object[] floats = new object[4096], vectors = new object[4096];
+    private readonly Tuple<int, TileRelativeTo>[] tiles = new Tuple<int, TileRelativeTo>[256];
     private readonly (byte[] Text, object Value)[] strings = new (byte[], object)[1024];
     private byte* at, end;
     private int rowNumber;
@@ -116,15 +117,17 @@ internal sealed unsafe class EventRowReader
         finally { outline = false; }
     }
 
-    internal LevelEvent Read(byte[] row, int typeId)
+    internal LevelEvent Read(byte[] row, int typeId) => Read(row, 0, row.Length, typeId);
+
+    internal LevelEvent Read(byte[] bytes, int offset, int length, int typeId)
     {
         Prepare(typeId);
         var plan = plans[typeId];
         if (plan == null) return null;
-        fixed (byte* start = row)
+        fixed (byte* start = bytes)
         {
-            at = start;
-            end = start + row.Length;
+            at = start + offset;
+            end = at + length;
             return Read(plan);
         }
     }
@@ -183,6 +186,8 @@ internal sealed unsafe class EventRowReader
                 while (field < common.Length && (common[field].Length != klen || !key.SequenceEqual(common[field]))) field++;
             if (slot >= 0)
             {
+                // Outline refuses this row anyway.
+                if (outline && slots[slot] == plan.Image) return null;
                 byte* value = at;
                 if (!Value(slots[slot], plan.Tag, out slots[slot].Value)) return null;
                 slots[slot].Row = number;
@@ -337,7 +342,10 @@ internal sealed unsafe class EventRowReader
                     catch (Exception) { return false; }
                     slot.Seen.Add((side.ToArray(), relative));
                 }
-                if (!outline) value = new Tuple<int, TileRelativeTo>(n, (TileRelativeTo)relative);
+                if (outline) return true;
+                ref var tile = ref tiles[(n * 4 + (int)(TileRelativeTo)relative) & 255];
+                if (tile == null || tile.Item1 != n || tile.Item2 != (TileRelativeTo)relative) tile = new(n, (TileRelativeTo)relative);
+                value = tile;
                 return true;
             case PropertyType.String: case PropertyType.LongString: case PropertyType.Color: case PropertyType.File:
                 if (!Text(out var text) || slot.Key == "components" && text.Length != 0) return false;

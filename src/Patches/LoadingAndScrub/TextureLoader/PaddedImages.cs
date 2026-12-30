@@ -53,6 +53,7 @@ internal static class PaddedImages
     // Textures that went away without their CustomSprite.
     internal static void Trim()
     {
+        if (images.Count == 0) return;
         List<int> gone = null;
         foreach (var pair in images)
             if (!Resources.InstanceIDIsValid(pair.Key)) (gone ??= new()).Add(pair.Key);
@@ -90,7 +91,7 @@ internal static class PaddedImages
         static HarmonyMethod Hook(string name) => new(AccessTools.DeclaredMethod(typeof(PaddedImages), name));
         Type asset = typeof(TextureManager.CustomSprite), image = typeof(scrVisualDecoration);
         harmony.Patch(AccessTools.GetDeclaredConstructors(asset, false)[0], transpiler: Hook(nameof(Sides)));
-        harmony.Patch(AccessTools.DeclaredMethod(asset, "Dispose"), prefix: Hook(nameof(Release)));
+        harmony.Patch(AccessTools.DeclaredMethod(asset, "Dispose"), prefix: Hook(nameof(Release)), postfix: Hook(nameof(DestroySprite)));
         harmony.Patch(AccessTools.DeclaredMethod(image, "SetTextureScaleMultiplier"), transpiler: Hook(nameof(Sides)));
         harmony.Patch(AccessTools.DeclaredMethod(image, "GetDecorationPixelsSizeInUnits"), transpiler: Hook(nameof(Sides)));
         harmony.Patch(AccessTools.DeclaredMethod(image, "SetSprite", new[] { asset, typeof(bool) }), prefix: Hook(nameof(Show)));
@@ -106,6 +107,12 @@ internal static class PaddedImages
     private static void Release(TextureManager.CustomSprite __instance)
     {
         if (images.Count != 0 && __instance.texture is { } texture) Remove(texture.GetInstanceID());
+    }
+
+    // CustomSprite.Dispose destroys texture but leaves the Sprite.Create asset orphaned until UnloadUnusedAssets.
+    private static void DestroySprite(TextureManager.CustomSprite __instance)
+    {
+        if (__instance.sprite) UnityEngine.Object.Destroy(__instance.sprite);
     }
 
     private static void Whole(ref TextureManager.CustomSprite __0) => __0 = Exact(__0);

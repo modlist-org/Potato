@@ -11,7 +11,8 @@ internal sealed class OfflineHitsounds
 {
     private readonly Queue<(long at, HitsoundTimeline plan)> plans = new();
     private readonly HitsoundDsp dsp;
-    private float[] buffer = Array.Empty<float>();
+    // The length of a frame can alternate between two values.
+    private float[] buffer = Array.Empty<float>(), other = Array.Empty<float>();
 
     internal OfflineHitsounds(int rate) => dsp = new HitsoundDsp(rate: rate);
 
@@ -31,6 +32,7 @@ internal sealed class OfflineHitsounds
                 if (plans.Count != 0) frames = (int)Math.Min(frames, plans.Peek().at - start);
             }
             int length = frames * channels;
+            if (buffer.Length != length) (buffer, other) = (other, buffer);
             if (buffer.Length != length) buffer = new float[length];
             dsp.Render(buffer, channels, start);
             for (int i = 0; i < length; i++) output[i] += buffer[i] * gain;

@@ -40,6 +40,9 @@ internal sealed class FilterRenderOptModule : IPotatoModule
     };
 
     private static readonly Dictionary<string, int> ids = new(128);
+    // The filters whose method is rewritten. A chart adds the others that it uses.
+    private static readonly HashSet<Type> rewritten = new();
+    private static Harmony patcher;
     private static ConditionalWeakTable<Material, Uniforms> cache = new();
     private static ConditionalWeakTable<MonoBehaviour, Uniforms> owners = new();
     internal static int generation;
@@ -49,6 +52,12 @@ internal sealed class FilterRenderOptModule : IPotatoModule
     {
         var render = new HarmonyMethod(typeof(FilterRenderOptModule), nameof(Rewrite));
         foreach (var effect in effects) harmony.Patch(FilterGpuPassModule.Render(effect), transpiler: render);
+        patcher = harmony;
+        rewritten.Clear();
+        rewritten.UnionWith(effects);
+        // FilterChain rewrites these two.
+        rewritten.Add(typeof(CameraMotionBlur));
+        rewritten.Add(typeof(VideoBloom));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrVfxPlus), "ScrubToTime"),
             prefix: new HarmonyMethod(typeof(FilterRenderOptModule), nameof(Invalidate)));
         // Filters that may rest or join, and the effects that may then read or draw to another image.
@@ -85,8 +94,12 @@ internal sealed class FilterRenderOptModule : IPotatoModule
 
     internal static void Prepare(MonoBehaviour owner)
     {
-        if (Installed && owner && !owners.TryGetValue(owner, out _))
-            owners.Add(owner, new Uniforms());
+        if (!Installed || !owner) return;
+        if (!owners.TryGetValue(owner, out _)) owners.Add(owner, new Uniforms());
+        var type = owner.GetType();
+        if (!rewritten.Add(type) || FilterGpuPassModule.Render(type) is not { } method) return;
+        try { patcher.Patch(method, transpiler: new HarmonyMethod(typeof(FilterRenderOptModule), nameof(Rewrite)) { priority = Priority.Last }); }
+        catch (Exception ex) { Main.Warn($"{type.Name} keeps the game's own uniforms: {ex.Message}"); }
     }
 
     public void OnResetCaches()
@@ -192,13 +205,43 @@ internal sealed class FilterRenderOptModule : IPotatoModule
     // Keep stock value producers (including RNG and TimeX), branch targets and both Blits.
     private static IEnumerable<CodeInstruction> Rewrite(IEnumerable<CodeInstruction> instructions,
         MethodBase original, ILGenerator generator) =>
-        FilterChain.Guard(CacheUniforms(instructions, original, generator), original, generator);
+        FilterChain.Guard(Number(CacheUniforms(instructions, original, generator)), original, generator);
+
+    // A name costs a search in the engine for each write. The methods that CacheUniforms leaves alone still get numbers.
+    private static IEnumerable<CodeInstruction> Number(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = instructions.ToList();
+        int name = -1;
+        for (int i = 0; i < code.Count; i++)
+        {
+            if (code[i].opcode == OpCodes.Ldstr) name = i;
+            if (code[i].operand is not MethodInfo call) continue;
+            var args = call.GetParameters();
+            if (!args.Any(p => p.ParameterType == typeof(string))) continue;
+            if (name >= 0 && call.DeclaringType == typeof(Material) && args.Length == 2 && args[0].ParameterType == typeof(string) &&
+                AccessTools.DeclaredMethod(typeof(Material), call.Name, new[] { typeof(int), args[1].ParameterType }) is { } numbered)
+            {
+                code[name].operand = Numbered((string)code[name].operand);
+                code[name].opcode = OpCodes.Ldc_I4;
+                code[i].operand = numbered;
+            }
+            name = -1;
+        }
+        return code;
+    }
+
+    private static int Numbered(string name)
+    {
+        if (!ids.TryGetValue(name, out int id)) ids.Add(name, id = Shader.PropertyToID(name));
+        return id;
+    }
 
     private static IEnumerable<CodeInstruction> CacheUniforms(IEnumerable<CodeInstruction> instructions,
         MethodBase original, ILGenerator generator)
     {
         var code = instructions.ToList();
         var getter = AccessTools.PropertyGetter(original.DeclaringType, "material");
+        if (getter == null) return code;
         var sites = new List<(int start, int end, string name, MethodInfo setter)>();
         int last = -1;
         for (int i = 1; i < code.Count; i++)
@@ -238,8 +281,7 @@ internal sealed class FilterRenderOptModule : IPotatoModule
         for (int slot = sites.Count - 1; slot >= 0; slot--)
         {
             var (start, end, name, setter) = sites[slot];
-            if (!ids.TryGetValue(name, out int id)) ids.Add(name, id = Shader.PropertyToID(name));
-            code[start + 1] = new CodeInstruction(OpCodes.Ldc_I4, id);
+            code[start + 1] = new CodeInstruction(OpCodes.Ldc_I4, Numbered(name));
             if (slot != 0) Reuse(start);
             if (name == "_TimeX" || setter.Name == "SetTexture")
             {

@@ -103,7 +103,6 @@ internal sealed partial class EditorView : IEditorView
         if (impact.OldCount != impact.NewCount) previous = -1;
         if (impact.Mask != Dirty.None)
         {
-            offsets.Clear();
             cursor = null;
             pointerGeneration++;
         }

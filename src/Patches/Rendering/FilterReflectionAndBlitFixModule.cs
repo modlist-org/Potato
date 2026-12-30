@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
@@ -117,6 +118,7 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
         var advanced = typeof(ffxSetFilterAdvancedPlus);
         harmony.Patch(AccessTools.DeclaredMethod(advanced, "Setup"), transpiler: Patch(nameof(Setup)));
         harmony.Patch(AccessTools.DeclaredMethod(advanced, "OnDestroy"), transpiler: Patch(nameof(Teardown)));
+        harmony.Patch(AccessTools.DeclaredMethod(advanced, "ResetVariables"), postfix: Patch(nameof(PruneAdvancedFilterCaches)));
         if (ctx.Settings.CacheFilterResets)
             harmony.Patch(AccessTools.DeclaredMethod(advanced, "ResetFilters", new[] { typeof(GameObject), typeof(bool) }),
                 transpiler: Patch(nameof(ResetTypes)));
@@ -136,6 +138,38 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraFilterPack_Blur_Tilt_Shift), "OnRenderImage"), prefix: Patch(nameof(Tilt)));
         foreach (var focus in new[] { typeof(CameraFilterPack_Blur_Focus), typeof(CameraFilterPackLegacy_Blur_Focus) })
             harmony.Patch(AccessTools.DeclaredMethod(focus, "OnRenderImage"), transpiler: Patch(nameof(Focus)));
+    }
+
+    private static readonly FieldInfo planeToCameraField = AccessTools.DeclaredField(typeof(ffxSetFilterAdvancedPlus), "planeToCamera");
+    private static readonly FieldInfo[] advancedObjectMaps =
+    {
+        AccessTools.DeclaredField(typeof(ffxSetFilterAdvancedPlus), "usedFilters"),
+        AccessTools.DeclaredField(typeof(ffxSetFilterAdvancedPlus), "modifiedFilters"),
+        AccessTools.DeclaredField(typeof(ffxSetFilterAdvancedPlus), "filterOriginalValues"),
+        AccessTools.DeclaredField(typeof(ffxSetFilterAdvancedPlus), "filterFieldTweens"),
+        AccessTools.DeclaredField(typeof(ffxSetFilterAdvancedPlus), "initializedFilters")
+    };
+
+    // ResetVariables only clears addedFilters, leaving destroyed scene cameras/decorations in the other 6 static dictionaries.
+    private static void PruneAdvancedFilterCaches()
+    {
+        foreach (var field in advancedObjectMaps)
+            if (field?.GetValue(null) is IDictionary map && map.Count != 0)
+            {
+                List<object> dead = null;
+                foreach (var key in map.Keys)
+                    if (key is UnityEngine.Object obj && !obj) (dead ??= new()).Add(key);
+                if (dead == null) continue;
+                foreach (var key in dead) map.Remove(key);
+            }
+        if (planeToCameraField?.GetValue(null) is IDictionary planes && planes.Count != 0)
+        {
+            List<object> dead = null;
+            foreach (DictionaryEntry entry in planes)
+                if (entry.Value is UnityEngine.Object obj && !obj) (dead ??= new()).Add(entry.Key);
+            if (dead == null) return;
+            foreach (var key in dead) planes.Remove(key);
+        }
     }
 
     public ref struct Membership<T>

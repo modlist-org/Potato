@@ -795,7 +795,9 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
     {
         if (p.Euler.x != 0 || p.Euler.y != 0) return Matrix4x4.TRS(p.Position, Quaternion.Euler(p.Euler), p.Scale);
         float a = p.Euler.z * Mathf.Deg2Rad;
-        float c = Mathf.Cos(a), s = Mathf.Sin(a);
+        // Most tiles are not turned.
+        float c = 1, s = a;
+        if (a != 0) { c = Mathf.Cos(a); s = Mathf.Sin(a); }
         return new Matrix4x4
         {
             m00 = c * p.Scale.x, m01 = -s * p.Scale.y, m03 = p.Position.x,

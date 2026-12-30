@@ -23,7 +23,7 @@ export QuartzFixture GameDir="$game"
 release=$(mktemp -d "$PWD/obj/tests.XXXXXXXX")
 trap 'rm -rf -- "$release"' EXIT
 cp bin/Release/netstandard2.1/Potato.dll "$release/"
-[[ ! -f native/bin/Release/net10.0/win-x64/publish/PotatoNative.dll ]] || cp native/bin/Release/net10.0/win-x64/publish/PotatoNative.dll "$release/"
+cp native/bin/PotatoNative* "$release/" 2>/dev/null || true
 if [[ -n ${SeedbeanChart:-} && $SeedbeanChart != none ]]; then
     # Preserve spaces and apostrophes for the file-URI tests.
     cp -- "$SeedbeanChart" "$release/"

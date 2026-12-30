@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using DG.Tweening;
 using HarmonyLib;
 using Potato;
+using UnityEngine;
 using Kind = Potato.FilterPlan.Kind;
 using Act = Potato.FilterPlan.Act;
 using Place = Potato.FilterPlan.Place;
@@ -227,5 +230,33 @@ internal sealed partial class VirtualFixture
         int end = count == 1 ? source : target;
         if (images[end] != expected) wrong = $"shows {images[end] ?? "nothing"} instead of {expected}";
         return draws;
+    }
+
+    // A tween between equal values still writes every frame, as the game's does: an event without a duration, the game or
+    // another mod may write the field meanwhile, and the tween takes it back.
+    static void ConstantLanes()
+    {
+        var type = typeof(VirtualFilterScheduler);
+        var laneType = type.GetNestedType("Lane", BindingFlags.NonPublic);
+        var scheduler = (VirtualFilterScheduler)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+        AccessTools.Field(type, "active").SetValue(scheduler, Array.CreateInstance(laneType, 1));
+        var set = AccessTools.DeclaredMethod(type, "Set");
+        var count = AccessTools.Field(type, "count");
+        var value = new Vector4(.3f, -2, 0, 1);
+        foreach (Ease ease in new[] { Ease.Linear, Ease.InOutSine, Ease.OutBack, Ease.InElastic, Ease.OutBounce, Ease.InExpo, Ease.Flash })
+        {
+            Vector4 field = default;
+            var lane = Activator.CreateInstance(laneType, true);
+            AccessTools.Field(laneType, "Write").SetValue(lane, (Action<Vector4>)(v => field = v));
+            set.Invoke(scheduler, new[] { lane, value, value, 1.0, 4f, ease });
+            foreach (double clock in new[] { .5, 1.0, 1.7, 3.0, 4.9, 5.0 })
+            {
+                field = new Vector4(7, 7, 7, 7);
+                scheduler.Tick(clock);
+                var tween = new VirtualTween { From = value, To = value, Start = 1, Duration = 4, Ease = ease };
+                Check(field.Equals(tween.Sample(clock, out bool complete)) && (int)count.GetValue(scheduler) == (complete ? 0 : 1),
+                    $"constant filter lane {ease} at {clock}: {field.x}");
+            }
+        }
     }
 }

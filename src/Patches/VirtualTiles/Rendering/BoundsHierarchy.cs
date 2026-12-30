@@ -680,6 +680,15 @@ internal sealed class BoundsHierarchy
         return true;
     }
 
+    // Forgets a probed leaf that is drawn as a whole. The others keep their order.
+    internal void Drop(int start)
+    {
+        int i = 0;
+        while (i < probeCount && probed[i].First != start) i++;
+        if (i == probeCount) return;
+        Array.Copy(probed, i + 1, probed, i, --probeCount - i);
+    }
+
     // Packing only consumes leaves. A failed probe can replay them and continue the same heap.
     internal bool Resume(int focusId, int priorities)
     {

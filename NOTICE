@@ -8,10 +8,3 @@ this software and all contributions under separate proprietary terms outside
 AGPL-3.0. Contributors grant these rights under CONTRIBUTING.md.
 This notice does not limit any rights granted by AGPL-3.0 in compliance with
 that license.
-
-Third-party code
-
-PotatoNative.dll contains parts of the .NET runtime (MIT License, Copyright (c)
-.NET Foundation and Contributors) and zlib-ng (zlib License, (C) 1995-2024
-Jean-loup Gailly and Mark Adler). See
-https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT.

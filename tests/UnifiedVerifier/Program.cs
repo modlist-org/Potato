@@ -137,13 +137,18 @@ static partial class Program
         RunSuite("patches-defaults", () =>
         {
             Console.WriteLine("Defaults / On");
-            Require(!settings.FastMovieBlur && !settings.MergeSoftImages, "Lossy rendering must be opt-in");
+            Require(!settings.FastMovieBlur && settings.CompressTextures, "Lossy defaults");
+            var old = new PotatoSettings { FastMovieBlur = true };
+            old.Upgrade();
+            var chosen = new PotatoSettings { FastMovieBlur = true, Revision = 1 };
+            chosen.Upgrade();
+            Require(!old.FastMovieBlur && chosen.FastMovieBlur, "Old default of FastMovieBlur");
             defaultCount = Verify(ctx);
             CheckEditorRelease();
         }, "patches");
         RunSuite("patches-allon", () =>
         {
-            settings.FastMovieBlur = settings.MergeSoftImages = settings.TraceCameraPasses =
+            settings.FastMovieBlur = settings.TraceCameraPasses =
                 settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
                 settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = settings.SmoothPlanets = true;
             settings.FilterResolutionScale = 0.5f;
@@ -479,6 +484,7 @@ static partial class Program
             "scnGame.LoadLevel" => "LoadCall,Sweep",
             "scnGame.FinishCustomLevelLoading" or "scnGame.ResetScene" => "Components,Project",
             "scrConductor.Update" => "HitNames,Update",
+            "scrController.Update" => "Combos,PlayerLoops",
             "scrPlanet.MoveToNextFloor" => "Landing,Project",
             "scrPlanet.ScrubToFloorNumber" => "Seek,PlanetSeek",
             "ffxCameraPlus.StartEffect" => "CameraIL,CameraReads",
@@ -500,6 +506,10 @@ static partial class Program
         // The divisor hook saves its state for a finalizer, so it has to run before the one that skips.
         if (name == "CameraFilterPack_Blur_Movie.OnRenderImage")
             return PatchProcessor.GetSortedPatchMethods(target, info.Prefixes.ToArray()).Select(m => m.Name).SequenceEqual(new[] { "BeginDivisor", "Fuse" });
+        // The hook only stops the editor while another level opens. The rewrite is inside the stock body.
+        if (name == "scnEditor.Update")
+            return skips.Single().PatchMethod.Name == "UpdateEditor" && info.Transpilers.Single().PatchMethod.Name == "Scrolling" &&
+                info.Postfixes.Count + info.Finalizers.Count == 0;
         // Physical bursts leave virtual levels alone, and virtual bursts leave physical ones alone.
         if (name == "scrPlayer.OttoHoldHit")
             return skips.Length == 2 && skips.Select(p => p.PatchMethod.DeclaringType).OrderBy(t => t.Name)

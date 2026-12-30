@@ -12,7 +12,8 @@ internal static class GpuPrograms
         Open(SystemInfo.graphicsDeviceType switch
         {
             GraphicsDeviceType.OpenGLCore => glcore,
-            GraphicsDeviceType.Direct3D11 => PortablePrograms.Direct3D11,
+            // The motion blur of the portable bundle differs from the game's on NVIDIA. These programs pass every self-test.
+            GraphicsDeviceType.Direct3D11 => glcore == SpecialProgram.Bundle ? Direct3D11Programs.Bundle : PortablePrograms.Direct3D11,
             GraphicsDeviceType.Vulkan => PortablePrograms.Vulkan,
             GraphicsDeviceType.Metal => PortablePrograms.Metal,
             _ => null

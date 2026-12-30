@@ -185,10 +185,11 @@ internal sealed partial class VirtualDrawBuffers : IDisposable
     private long[] incoming = new long[VirtualRenderLimits.Draws];
     private int sortedCount;
     private int[] starts = new int[VirtualRenderLimits.Draws + 1];
-    private readonly Vector3[] vertices = new Vector3[ChunkVertices];
-    private readonly Color[] colors = new Color[ChunkVertices];
-    private readonly Vector2[] uv0 = new Vector2[ChunkVertices], uv1 = new Vector2[ChunkVertices];
-    private readonly int[] indices = new int[ChunkIndices];
+    // Every draw fills and uploads these before it ends, so the editor and play share them.
+    private static Vector3[] vertices = new Vector3[ChunkVertices];
+    private static Color[] colors = new Color[ChunkVertices];
+    private static Vector2[] uv0 = new Vector2[ChunkVertices], uv1 = new Vector2[ChunkVertices];
+    private static int[] indices = new int[ChunkIndices];
     private readonly MaterialPropertyBlock block = new();
     private readonly Dictionary<int, Chunk> selectable = new(VirtualRenderLimits.Bodies);
     private Chunk[] dynamicTiles = new Chunk[VirtualRenderLimits.Draws];

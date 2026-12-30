@@ -163,14 +163,16 @@ internal sealed partial class EditorDocument
             Work.Pages.InsertRange(a, pages);
             foreach (var p in pages) owned.Add(p);
             Work.Index();
-            var decorations = new List<Item>(Work.Decorations.Count);
-            foreach (var row in Work.Decorations)
+            // The same list tells the commit that no decoration moved.
+            List<Item> rows = Work.Decorations, moved = null;
+            for (int i = 0; i < rows.Count; i++)
             {
-                int id = row.Floor;
-                if (id >= floor) id = id < floor + remove ? floor : checked(id - remove + add);
-                decorations.Add(row.At(id));
+                int id = rows[i].Floor;
+                if (id < floor) continue;
+                id = id < floor + remove ? floor : checked(id - remove + add);
+                if (id != rows[i].Floor) (moved ??= new List<Item>(rows))[i] = rows[i].At(id);
             }
-            Work.Decorations = decorations;
+            if (moved != null) Work.Decorations = moved;
             if (After.Focus >= Work.Count || After.Anchor >= Work.Count) SelectSingle(Math.Min(floor, Work.Count - 1));
         }
 

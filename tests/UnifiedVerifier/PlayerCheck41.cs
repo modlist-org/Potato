@@ -186,7 +186,7 @@ public static partial class PlayerCheck
                 Check(pcm != null && Math.Abs(pcm.Samples[0] - .02828427f) < 1e-7f && current.Read(wide) == null,
                     "mono pan / native wide fallback");
                 var plan = new HitsoundTimeline(rate);
-                plan.Add(pcm, 0, 1, long.MaxValue - 1);
+                plan.Add(pcm, 0, 1);
                 plan.Finish();
                 AccessTools.Field(type, "rate").SetValue(bus, rate);
                 gain.SetValue(null, 1f);

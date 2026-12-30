@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using ADOFAI;
+using ADOFAI.Editor.Models;
 using HarmonyLib;
 using UnityEngine;
 using E = ADOFAI.LevelEventType;
@@ -34,6 +35,7 @@ internal sealed class EditorLoader : IEditorLoader
         {
             int floors = draft.LogicalFloorCount;
             if (draft.Status != LoadResult.Successful) { fail(draft.Status, draft.Reason, floors); yield break; }
+            GcPace.Loaded();
             TexturePrefetch.Start(path, draft);
             var doc = new EditorDocument();
             bool complete = false;
@@ -114,7 +116,7 @@ internal sealed partial class EditorDocument
         var watch = Stopwatch.StartNew();
         var reader = new EventRowReader();
         var decoded = new[] { new Decoded(draft.Actions), new Decoded(draft.Decorations) };
-        if (Parallel(draft.Actions.Count + draft.Decorations.Count) && RowsAreStock())
+        if (Parallel(draft.Actions.Count + draft.Decorations.Count, 256) && RowsAreStock())
         {
             var work = Task.Run(() => DecodeRows(draft, decoded, token));
             while (!work.IsCompleted) yield return null;
@@ -262,7 +264,7 @@ internal sealed partial class EditorDocument
             (rows, sources, values, copies, tags) = (Rows, Sources, Values, Copies, Tags);
     }
 
-    private static bool Parallel(int count) => count >= 4096 && Environment.ProcessorCount > 2;
+    private static bool Parallel(int count, int least = 4096) => count >= least && Environment.ProcessorCount > 2;
 
     // The player's allocator has one lock. More than two threads only wait for each other.
     private static readonly ParallelOptions pair = new() { MaxDegreeOfParallelism = 2 };
@@ -279,7 +281,8 @@ internal sealed partial class EditorDocument
     // The actions and decorations of a chart that opens for the game itself. Null leaves all rows to the caller.
     internal static (LevelEvent[] Actions, LevelEvent[] Decorations)? DecodeRows(ChartDraft draft)
     {
-        if (!Parallel(draft.Actions.Count + draft.Decorations.Count) || !RowsAreStock()) return null;
+        // The row reader is worth it for small charts too: the route of the game takes many times as long.
+        if (!Parallel(draft.Actions.Count + draft.Decorations.Count, 256) || !RowsAreStock()) return null;
         var decoded = new[] { new Decoded(draft.Actions), new Decoded(draft.Decorations) };
         var work = Task.Run(() => DecodeRows(draft, decoded, default, false));
         // The image workers run out of memory to fill while this thread waits.
@@ -304,14 +307,15 @@ internal sealed partial class EditorDocument
                     // Pauses pair with the migrated timing. Repeated positions copy the previous one.
                     bool main = (E)row.TypeId is E.Pause or E.FreeRoam or E.PositionTrack;
                     if (main && !edit) continue;
-                    var source = draft.Source(row);
-                    if (edit) sources[i] = source;
+                    // Only the document keeps the text of a row.
+                    int offset = 0;
+                    var source = edit ? sources[i] = draft.Source(row) : draft.Record(row, out offset);
                     if (main) continue;
                     // MigrateRow rewrites the rows of version 7 and leaves the moves of every other version alone.
                     if (edit && row.TypeId == (int)E.MoveDecorations && draft.Version != 7 &&
                         (values[i] = readers.Value.Outline(source, row.TypeId, out tags[i])) != null) continue;
                     // Version 7 has another name for the switch of a row, which only the decoder below translates.
-                    if (draft.Version != 7 && (values[i] = readers.Value.Read(source, row.TypeId)) != null)
+                    if (draft.Version != 7 && (values[i] = readers.Value.Read(source, offset, row.Length, row.TypeId)) != null)
                     {
                         if (!edit) continue;
                         // The game gets the decoded decoration itself, and the document decodes its own when it needs one.
@@ -357,7 +361,7 @@ internal sealed partial class EditorDocument
     }
 
     private static bool Shared(object value) =>
-        value is not (null or string or int or float or bool or Enum or Vector2 or Tuple<int, TileRelativeTo>);
+        value is not (null or string or int or float or bool or Enum or Vector2 or Tuple<int, TileRelativeTo> or Tuple<float, float>);
 
     // Fields missing from the row hold the default object of their type.
     private static LevelEvent Private(LevelEvent e)
@@ -392,51 +396,84 @@ internal sealed partial class EditorDocument
         internal long Key;
         internal byte[] Raw;
         internal LevelEvent Event;
-        internal int Values, Switches;
+        internal Dictionary<string, object> Data;
+        internal Dictionary<string, bool> Disabled;
+        internal int Values, Switches, Flags;
     }
 
-    // The rows behind Facade.levelEvents, so that an edit copies only the events it changes.
-    private Shown[] shown;
+    private static int Flags(LevelEvent e) => (int)e.eventType << 3 | (e.active ? 1 : 0) | (e.visible ? 2 : 0) | (e.locked ? 4 : 0);
+
+    // Counting writes misses a change inside a value. Only these kinds of fields hold such values.
+    private static bool Loose(LevelEvent e, Span<byte> looseTypes)
+    {
+        int t = (int)e.eventType;
+        byte state = (uint)t < (uint)looseTypes.Length ? looseTypes[t] : (byte)0;
+        if (state == 0)
+        {
+            state = 1;
+            foreach (var property in e.info.propertiesInfo.Values)
+                if (property.type is PropertyType.MinMaxGradient or PropertyType.List or PropertyType.Array or
+                    PropertyType.FilterProperties or PropertyType.NotAssigned) state = 2;
+            if ((uint)t < (uint)looseTypes.Length) looseTypes[t] = state;
+        }
+        if (state == 1) return false;
+        foreach (var pair in e.GetData())
+            if (Shared(pair.Value) && pair.Value is not (Tuple<float, float> or Tuple<Vector2, Vector2> or
+                SerializedMinMaxGradient { gradient1: null, gradient2: null })) return true;
+        return false;
+    }
+
+    // The rows behind the events and decorations of Facade, so that an edit copies only what it changes.
+    private Shown[] shown, shownDecorations;
 
     // The published events of rows that an edit left alone. A table counts its writes, so an event that someone else
     // changed is copied again.
-    private LevelEvent[] Known(List<Item> rows)
+    private static LevelEvent[] Known(List<Item> rows, Shown[] previous)
     {
-        if (shown == null) return null;
+        if (previous == null) return null;
         var known = new LevelEvent[rows.Count];
         Dictionary<long, int> places = null;
         for (int i = 0, j = 0; i < known.Length; i++)
         {
             var row = rows[i];
-            if (j == shown.Length || shown[j].Key != row.Key)
+            if (j == previous.Length || previous[j].Key != row.Key)
             {
                 if (places == null)
                 {
-                    places = new(shown.Length);
-                    for (int k = 0; k < shown.Length; k++) places[shown[k].Key] = k;
+                    places = new(previous.Length);
+                    for (int k = 0; k < previous.Length; k++) places[previous[k].Key] = k;
                 }
                 if (!places.TryGetValue(row.Key, out int at)) continue;
                 j = at;
             }
-            ref var old = ref shown[j++];
+            ref var old = ref previous[j++];
             var e = old.Event;
-            var source = row.Outline;
-            // The document's own row keeps the floor of its text, which saving relies on.
-            if (ReferenceEquals(e, source) && e.floor != row.Floor) continue;
-            if (old.Raw == row.Raw && e.eventType == source.eventType && e.active == source.active && e.visible == source.visible &&
-                e.locked == source.locked && EventData.Version(EventData.Data(e)) == old.Values &&
-                EventData.Version(e.disabled) == old.Switches) known[i] = e;
+            if (e == null) continue;
+            if (ReferenceEquals(e, row.Built))
+            {
+                // The document's own row keeps the floor of its text, which saving relies on. Whatever changed it changed both.
+                if (e.floor == row.Floor) known[i] = e;
+                continue;
+            }
+            if (old.Raw == row.Raw && Flags(e) == old.Flags && !e.isFake && e.realEvents is not { Count: > 0 } &&
+                EventData.Data(e) == old.Data && e.disabled == old.Disabled &&
+                EventData.Version(old.Data) == old.Values && EventData.Version(old.Disabled) == old.Switches) known[i] = e;
         }
         return known;
     }
 
-    private void Show(List<Item> rows, LevelEvent[] events)
+    private static void Show(List<Item> rows, LevelEvent[] events, ref Shown[] target)
     {
         if (!EventData.Works) return;
-        shown = new Shown[events.Length];
+        target = new Shown[events.Length];
+        Span<byte> looseTypes = stackalloc byte[256];
         for (int i = 0; i < events.Length; i++)
-            shown[i] = new Shown { Key = rows[i].Key, Raw = rows[i].Raw, Event = events[i],
-                Values = EventData.Version(EventData.Data(events[i])), Switches = EventData.Version(events[i].disabled) };
+        {
+            var e = events[i];
+            var data = EventData.Data(e);
+            target[i] = new Shown { Key = rows[i].Key, Raw = rows[i].Raw, Event = Loose(e, looseTypes) ? null : e, Data = data,
+                Disabled = e.disabled, Values = EventData.Version(data), Switches = EventData.Version(e.disabled), Flags = Flags(e) };
+        }
     }
 
     private LevelEvent[] Copies(List<Item> rows, LevelEvent[] known = null)
@@ -516,8 +553,8 @@ internal sealed partial class EditorDocument
                 }
             }
             events.Capacity = rows.Count;
-            var copies = Copies(rows, Known(rows));
-            Show(rows, copies);
+            var copies = Copies(rows, Known(rows, shown));
+            Show(rows, copies, ref shown);
             events.AddRange(copies);
             Facade.levelEvents = events;
         }
@@ -528,7 +565,9 @@ internal sealed partial class EditorDocument
             List<LevelEvent> entries = vector;
             var decRows = InGame(state);
             entries.Capacity = decRows.Count;
-            entries.AddRange(Copies(decRows));
+            var decCopies = Copies(decRows, Known(decRows, shownDecorations));
+            Show(decRows, decCopies, ref shownDecorations);
+            entries.AddRange(decCopies);
             Facade.decorations = vector;
         }
     }

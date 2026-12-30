@@ -149,7 +149,18 @@ internal sealed partial class VirtualFloorRenderer
         LeaveScreen(song);
         Freshen(count, ADOBase.controller.currentSeqID, song);
         Remember(view, frame);
+        // The traversal then visits only the leaves that still have floors to draw.
+        for (int i = 0; !complete && i < count; i++)
+            if (Woven(leaves[i].First) || Whole(leaves[i].First, leaves[i].End)) tree.Drop(leaves[i].First);
         return complete;
+    }
+
+    private bool Whole(int first, int end)
+    {
+        if (!Packed(first, out var page) || page.First != first || page.End != end) return false;
+        uint holes = 0;
+        foreach (uint bits in page.Holes) holes |= bits;
+        return holes == 0;
     }
 
     private int freshened;
@@ -204,9 +215,9 @@ internal sealed partial class VirtualFloorRenderer
         FloorGpuStats.Pages++;
     }
 
-    private static bool Drawable(in TilePose p) => float.IsFinite(p.Opacity) && p.Scale.x != 0 && p.Scale.y != 0 &&
-        float.IsFinite(p.Scale.x) && float.IsFinite(p.Scale.y) && float.IsFinite(p.Scale.z) &&
-        float.IsFinite(p.Euler.x) && float.IsFinite(p.Euler.y) && float.IsFinite(p.Euler.z);
+    // Zero times NaN or an infinity is NaN, which equals nothing.
+    private static bool Drawable(in TilePose p) => p.Scale.x != 0 && p.Scale.y != 0 &&
+        p.Opacity * 0f + p.Scale.x * 0f + p.Scale.y * 0f + p.Scale.z * 0f + p.Euler.x * 0f + p.Euler.y * 0f + p.Euler.z * 0f == 0f;
 
     private int Expected(int id) => (100 + store.Count - id) * 5;
 
@@ -607,11 +618,18 @@ internal sealed partial class VirtualFloorRenderer
         instances.Write(page, FloorInstances.LightBase + i, record);
     }
 
+    // Mono calls the conversion that Unity declares.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Copy(in Color from, ref Vector4 to)
+    {
+        to.x = from.r; to.y = from.g; to.z = from.b; to.w = from.a;
+    }
+
     private void Paint(in State s, ref FloorInstance r)
     {
-        r.Color = s.Color;
-        r.Shadow = s.Shadow;
-        r.IconColor = s.IconColor;
+        Copy(s.Color, ref r.Color);
+        Copy(s.Shadow, ref r.Shadow);
+        Copy(s.IconColor, ref r.IconColor);
         r.Offset = new Vector4(s.Offset.x, s.Offset.y, s.Offset.z, s.Alpha);
         r.Icon = new Vector4(s.Angle, s.IconScale, s.Flash, s.FlashColor);
         r.Paint = new Vector4(s.Scale, s.Tune, FloorInstance.Visible | (s.Sprite ? FloorInstance.Sprite : 0) |

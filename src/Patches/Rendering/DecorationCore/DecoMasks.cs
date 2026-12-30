@@ -45,6 +45,9 @@ internal sealed partial class DecoStore
         internal Vector2 World, Scale, Shift, Local, Eye;
         internal float Angle = float.NaN, Zoom, CamAngle;
         internal int Version = -1;
+        // The scale and the angle that its transform has. The angle is not known after a move while the manager is not level.
+        internal Vector2 Size = Vector2.one;
+        internal float Turn = float.NaN;
         internal MaskBox Box;
         // Rests: it meets nothing and is not drawn. Moved: its transform waits until it is needed again.
         internal bool Shown, Rests, Moved, Plain;
@@ -80,6 +83,8 @@ internal sealed partial class DecoStore
     // Images that stayed native, and particles, while they test masks.
     private static readonly HashSet<scrDecoration> testers = new(RefComparer<scrDecoration>.Instance);
     private static readonly List<MaskBox> tests = new();
+    // The manager itself moves, turns and scales nothing.
+    private bool level;
 
     private static bool IsMask(in DecoState s) => s.Mask == MaskingType.Mask;
     private static bool Tests(MaskingType type) => type is MaskingType.VisibleInsideMask or MaskingType.VisibleOutsideMask;
@@ -170,6 +175,7 @@ internal sealed partial class DecoStore
             {
                 ref var m = ref pose.Parent;
                 plain = m.m00 == 1 && m.m11 == 1 && m.m01 == 0 && m.m10 == 0;
+                level = m.Equals(Matrix4x4.identity);
                 plainKnown = true;
             }
             int ver = versions[row.Id];
@@ -194,10 +200,28 @@ internal sealed partial class DecoStore
         }
     }
 
-    private static void Move(MaskRow row)
+    private void Move(MaskRow row)
     {
         row.Moved = false;
         var t = row.Transform;
+        if (level)
+        {
+            if (row.Turn != row.Angle)
+            {
+                t.rotation = Quaternion.Euler(0, 0, row.Angle);
+                row.Turn = row.Angle;
+            }
+            if (!row.Size.Equals(row.Scale))
+            {
+                t.localScale = new Vector3(row.Scale.x, row.Scale.y, 1);
+                row.Size = row.Scale;
+            }
+            t.position = new Vector3(row.World.x, row.World.y, 0);
+            if (row.Shift.x != 0 || row.Shift.y != 0) t.position = t.TransformPoint(row.Shift);
+            return;
+        }
+        row.Turn = float.NaN;
+        row.Size = row.Scale;
         t.localPosition = row.Local;
         t.rotation = Quaternion.Euler(0, 0, row.Angle);
         t.localScale = new Vector3(row.Scale.x, row.Scale.y, 1);
@@ -216,8 +240,9 @@ internal sealed partial class DecoStore
             DecoBatch.Seen(camera, masked, tests);
             foreach (var d in testers) if (d && d.gameObject.activeInHierarchy) tests.Add(Area(d));
         }
+        bool none = !all && tests.Count == 0;
         // Five pixels at the size that charts are made for.
-        float slack = camera.orthographicSize * .01f;
+        float slack = none ? 0 : camera.orthographicSize * .01f;
         foreach (var row in masks)
         {
             if (!row.Shown) continue;
@@ -225,7 +250,7 @@ internal sealed partial class DecoStore
             for (int i = 0; rests && i < tests.Count; i++) rests = !row.Box.Meets(tests[i], slack);
             row.Rests = rests;
         }
-        MergeMasks(camera.transform.position);
+        MergeMasks(none ? default : camera.transform.position);
         foreach (var row in masks)
         {
             if (!row.Shown) continue;

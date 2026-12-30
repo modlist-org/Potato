@@ -15,6 +15,7 @@ internal static class FloorCompiler
             RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(LevelEvent), "Decode")) &&
             RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(LevelEvent), "FixDefaultValues")) &&
             RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(LevelEvent), "Copy"));
+        private EventRowReader reader;
         private LevelEvent position;
         private ReadOnlyMemory<byte> previous;
         internal readonly Queue<LevelEvent> Timing = new();
@@ -113,7 +114,8 @@ internal static class FloorCompiler
                 copy.floor = row.Floor;
                 return copy;
             }
-            var value = Read(draft, row);
+            var value = draft.Version == 7 ? null : (reader ??= new()).Read(raw, start, row.Length, row.TypeId);
+            value ??= Read(draft, row);
             if (value.info?.GetType() != typeof(LevelEventInfo) || value.info.name != "PositionTrack" ||
                 !value.info.taroDLCCheck) return value;
             foreach (var item in value.GetData().Values)
@@ -316,6 +318,7 @@ internal sealed partial class VirtualFloorStore
         commands.AddRange(cache.Commands);
         prep.AddRange(cache.Prep);
         timed.AddRange(cache.Timed);
+        ordered = true;
         foreach (var pair in cache.Buckets) buckets.Add(pair.Key, pair.Value);
         foreach (var pair in cache.Inputs) inputs.Add(pair.Key, pair.Value);
         hitboxCommands.UnionWith(cache.HitboxCommands);
@@ -419,9 +422,18 @@ internal sealed partial class VirtualFloorStore
 
     internal void Seal()
     {
-        // Charts list their events by floor, so there is usually nothing to sort.
-        for (int i = 1; i < rows.Count; i++)
-            if (Order(rows[i - 1], rows[i]) > 0) { rows.Sort(Order); return; }
+        // Charts list their events by floor, after the twirls and before the migrated pauses. Merge those few parts.
+        for (int i = 1, merges = 0; i < rows.Count; i++)
+        {
+            if (Order(rows[i - 1], rows[i]) <= 0) continue;
+            if (++merges > 3) { rows.Sort(Order); return; }
+            var head = rows.GetRange(0, i);
+            int end = i + 1, next = i, to = 0;
+            while (end < rows.Count && Order(rows[end - 1], rows[end]) <= 0) end++;
+            for (int a = 0; a < head.Count;)
+                rows[to++] = next < end && Order(rows[next], head[a]) < 0 ? rows[next++] : head[a++];
+            i = end - 1;
+        }
     }
 
     // Pauses that the version migration adds share one ordinal. The index keeps them in chart order.

@@ -19,6 +19,13 @@ internal sealed partial class VirtualFixture
             Console.WriteLine("Native image decoder NOT RUN: no PotatoNative.dll");
             return;
         }
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            int group = NativeCodec.Group(12);
+            if (group == 1 && NativeCodec.Group(0) != 1) throw new Exception("CPU group restore failed");
+            if (group < 0) throw new Exception("CPU group unavailable in native library or OS");
+            Console.WriteLine($"CPU group {(group == 1 ? "apply/restore" : "ineligible topology or affinity")} PASS");
+        }
         var random = new System.Random(71);
         int same = 0, refused = 0;
         foreach (int color in new[] { 2, 3, 6 })
@@ -70,6 +77,7 @@ internal sealed partial class VirtualFixture
             }
         }
         MoreKinds(dir, random);
+        Bc7Blocks(random);
         Check(same > 100 && refused > 100, $"native decoder: {same} same, {refused} refused");
         Console.WriteLine($"Native image decoder PASS, {same} files, {refused} damaged");
 
@@ -100,7 +108,7 @@ internal sealed partial class VirtualFixture
             var image = new Image { Path = path, Use = sides == 1 ? TexturePrefetch.Use.Swap : TexturePrefetch.Use.Own };
             if (!image.Probe() || format == TextureFormat.RGB24 && image.Alpha) return null;
             image.Format = format;
-            if (format == TextureFormat.DXT5) (image.Packed, image.Padded, image.Source) = (true, sides != 2 && !image.Whole, image.Alpha || path.EndsWith(".png") ? TextureFormat.RGBA32 : TextureFormat.RGB24);
+            if (Image.Compressed(format)) (image.Packed, image.Padded, image.Source) = (true, sides != 2 && !image.Whole, image.Alpha || path.EndsWith(".png") ? TextureFormat.RGBA32 : TextureFormat.RGB24);
             if (sides == 2) (image.SourceWidth, image.SourceHeight, image.Width, image.Height) = (image.Width, image.Height, BlockCodec.Align4(image.Width), BlockCodec.Align4(image.Height));
             var result = new byte[image.Size];
             var pin = GCHandle.Alloc(result, GCHandleType.Pinned);
@@ -109,6 +117,112 @@ internal sealed partial class VirtualFixture
             finally { pin.Free(); }
         }
         finally { NativeCodec.Enabled = true; }
+    }
+
+    private static byte[] Bc7(byte[] pixels, int width, int height, int step, int wide, int high, bool pads, bool repeats)
+    {
+        var room = new byte[Math.Max(width, wide) * Math.Max(height, high) * step];
+        pixels.CopyTo(room, 0);
+        var blocks = new byte[wide * high];
+        GCHandle from = GCHandle.Alloc(room, GCHandleType.Pinned), to = GCHandle.Alloc(blocks, GCHandleType.Pinned);
+        try { TexturePrefetch.Pack(from.AddrOfPinnedObject(), width, height, step, to.AddrOfPinnedObject(), wide, high, pads, repeats, false, true); }
+        finally { from.Free(); to.Free(); }
+        return blocks;
+    }
+
+    // BC7 read back with an independent decoder.
+    private static void Bc7Blocks(System.Random random)
+    {
+        const int side = 64;
+        var got = new byte[64];
+        long worse = 0, better = 0;
+        for (int round = 0; round < 240; round++)
+        {
+            int kind = round % 6, step = round % 12 == 0 ? 3 : 4;
+            var pixels = new byte[side * side * step];
+            for (int block = 0; block < side * side / 16; block++)
+            {
+                int level = random.Next(1, 255);
+                uint first = (uint)random.Next() << 1 | 1, second = (uint)random.Next() << 1;
+                for (int i = 0; i < 16; i++)
+                {
+                    int x = i & 3, at = (block / (side / 4) * 4 + i / 4) * side + block % (side / 4) * 4 + x, a = Math.Max(0, Math.Min(255, level + (x - 1) * 200));
+                    uint color = kind switch
+                    {
+                        0 => first,
+                        1 => a == 0 ? 0u : (uint)a << 24 | 0xffffff,
+                        2 => 0xff000000 | (uint)(level * 3 / 4 + x * 16) * 0x010101,
+                        3 => (uint)(i * 17) << 24 | 0x4080c0,
+                        4 => random.Next(2) == 0 ? first | 0xff000000 : second & 0xffffff,
+                        _ => (uint)random.Next() << 1 | (uint)random.Next(2)
+                    };
+                    for (int c = 0; c < step; c++) pixels[at * step + c] = (byte)(color >> (c * 8));
+                }
+            }
+            byte[] seven = Bc7(pixels, side, side, step, side, side, false, false), three = new byte[side * side];
+            GCHandle from = GCHandle.Alloc(pixels, GCHandleType.Pinned), to = GCHandle.Alloc(three, GCHandleType.Pinned);
+            BlockCodec.Encode(from.AddrOfPinnedObject(), side, step, to.AddrOfPinnedObject(), 0, side / 4);
+            from.Free();
+            to.Free();
+            for (int form = 0; form < 2; form++)
+                for (int block = 0; block < side * side / 16; block++)
+                {
+                    var blocks = form == 0 ? seven : three;
+                    ulong low = BitConverter.ToUInt64(blocks, block * 16), high = BitConverter.ToUInt64(blocks, block * 16 + 8);
+                    if (form == 0) Unpack7(low, high, got);
+                    else Unpack(low, high, got);
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int at = (block / (side / 4) * 4 + i / 4) * side + block % (side / 4) * 4 + (i & 3);
+                        int alpha = step == 4 ? pixels[at * 4 + 3] : 255;
+                        if (form == 0 && alpha % 255 == 0) Check(got[i * 4 + 3] == alpha, $"BC7 alpha {got[i * 4 + 3]} for {alpha}, kind {kind}");
+                        for (int c = 0; c < 4; c++)
+                        {
+                            double want = c == 3 ? alpha : pixels[at * step + c] * alpha / 255.0, have = c == 3 ? got[i * 4 + 3] : got[i * 4 + c] * got[i * 4 + 3] / 255.0;
+                            // Noise in four channels fits neither. It only has to be a valid block.
+                            long error = kind == 5 ? 0 : (long)((want - have) * (want - have));
+                            if (form == 0) better += error;
+                            else worse += error;
+                            if (form == 0) Check(Math.Abs(want - have) <= new[] { 0.001, 10, 2, 4, 2, 255 }[kind], $"BC7 kind {kind}, channel {c}: {have} for {want}");
+                        }
+                    }
+                }
+        }
+        Check(better < worse, $"BC7 error {better}, BC3 {worse}");
+        Console.WriteLine($"BC7 blocks PASS, squared error {better / (double)worse:P0} of that of BC3");
+    }
+
+    // Modes 5 and 6, the only ones that the encoder writes.
+    private static void Unpack7(ulong low, ulong high, byte[] to)
+    {
+        int at = 0;
+        int Take(int bits)
+        {
+            int value = 0;
+            for (int i = 0; i < bits; i++, at++) value |= (int)((at < 64 ? low >> at : high >> (at - 64)) & 1) << i;
+            return value;
+        }
+        int mode = 0;
+        while (Take(1) == 0) mode++;
+        Check(mode is 5 or 6, $"BC7 mode {mode}");
+        int[] four = { 0, 21, 43, 64 }, sixteen = { 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64 };
+        int turn = mode == 5 ? Take(2) : 0;
+        var ends = new int[4, 2];
+        for (int c = 0; c < (mode == 5 ? 3 : 4); c++) for (int e = 0; e < 2; e++) ends[c, e] = Take(7);
+        if (mode == 5) for (int e = 0; e < 2; e++) ends[3, e] = Take(8);
+        for (int e = 0; e < 2; e++)
+        {
+            int odd = mode == 6 ? Take(1) : 0;
+            for (int c = 0; c < (mode == 5 ? 3 : 4); c++) ends[c, e] = ends[c, e] << 1 | (mode == 6 ? odd : ends[c, e] >> 6);
+        }
+        for (int part = 0; part < (mode == 5 ? 2 : 1); part++)
+            for (int i = 0; i < 16; i++)
+            {
+                int w = mode == 5 ? four[Take(i == 0 ? 1 : 2)] : sixteen[Take(i == 0 ? 3 : 4)];
+                for (int c = 0; c < 4; c++)
+                    if (mode == 6 || c == 3 == (part == 1)) to[i * 4 + c] = (byte)((ends[c, 0] * (64 - w) + ends[c, 1] * w + 32) >> 6);
+            }
+        for (int i = 0; turn != 0 && i < 16; i++) (to[i * 4 + 3], to[i * 4 + turn - 1]) = (to[i * 4 + turn - 1], to[i * 4 + 3]);
     }
 
     private static readonly byte[] jfif = { 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
@@ -157,6 +271,7 @@ internal sealed partial class VirtualFixture
             from.Free();
             to.Free();
             Check(Read(path, TextureFormat.DXT5, true).SequenceEqual(blocks), "native PNG as BC3, " + name);
+            Check(Read(path, TextureFormat.BC7, true).SequenceEqual(Bc7(padded, wide, high, 4, wide, high, false, false)), "native PNG as BC7, " + name);
             good++;
             for (int i = 0; i < 8; i++)
             {
@@ -184,6 +299,15 @@ internal sealed partial class VirtualFixture
                 string found = pixels == null ? "nothing" : Convert.ToBase64String(System.Security.Cryptography.SHA256.Create().ComputeHash(pixels), 0, 9);
                 Check(found == sum, $"JPEG with sampling {sampling:x}, native {native}: {found}");
             }
+            for (int i = 0; i < 60; i++)
+            {
+                var broken = Miniature.Jpeg(jfif, sampling);
+                broken[random.Next(20, broken.Length)] ^= (byte)(1 << random.Next(8));
+                if (i % 4 == 0) Array.Resize(ref broken, random.Next(45, broken.Length));
+                File.WriteAllBytes(path, broken);
+                byte[] slow = Read(path, TextureFormat.RGB24, false), fast = Read(path, TextureFormat.RGB24, true);
+                Check(slow == null == (fast == null) && (slow == null || slow.SequenceEqual(fast)), $"damaged JPEG with sampling {sampling:x}: {slow?.Length} and {fast?.Length} bytes");
+            }
         }
         // Every way to make the sides multiples of 4, against the whole image packed at once.
         int packed = 0;
@@ -196,6 +320,12 @@ internal sealed partial class VirtualFixture
             File.WriteAllBytes(path, kind < 3 ? Miniature.Png(8, new[] { 2, 3, 6 }[kind], false, kind == 1 ? Head(200, true) : new byte[0], w, h) : Miniature.Jpeg(jfif, sampling, w, h));
             byte[] slow = Read(path, TextureFormat.DXT5, false, sides), fast = Read(path, TextureFormat.DXT5, true, sides);
             Check(slow != null && slow.SequenceEqual(fast), $"native BC3 of {Path.GetExtension(path)} {kind}, {w}x{h}, sides {sides}");
+            // The rows one after another against the whole image, as BC7.
+            bool color = kind != 1 && kind != 2, whole = (w | h) % 4 == 0;
+            int Side(int side) => sides == 2 ? BlockCodec.Align4(side) : whole ? side : PaddedImages.Side(side, sides == 1);
+            var pixels = Read(path, color ? TextureFormat.RGB24 : TextureFormat.RGBA32, true);
+            Check(Read(path, TextureFormat.BC7, true, sides).SequenceEqual(Bc7(pixels, w, h, color ? 3 : 4, Side(w), Side(h), sides != 2 && !whole, sides == 1)),
+                $"native BC7 of {Path.GetExtension(path)} {kind}, {w}x{h}, sides {sides}");
             packed++;
         }
         Console.WriteLine($"Native decoder, further kinds PASS, {good} images, {packed} packed");

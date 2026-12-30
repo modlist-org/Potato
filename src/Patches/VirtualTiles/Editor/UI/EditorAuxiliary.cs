@@ -67,24 +67,18 @@ internal sealed partial class EditorView
         HideIndicators();
         if (suspended || Count != 1 || Id(floor) != First) return;
         int n = 0;
-        foreach (var type in Types)
+        bool angled = false;
+        E last = E.None;
+        for (int j = 0, count = RowCount(E.None); j < count && n < indicatorRows.Length; j++)
         {
-            if (type == E.None || !GCS.levelEventsInfo.TryGetValue(type.ToString(), out var info) ||
-                !info.propertiesInfo.ContainsKey("angleOffset")) continue;
-            int count = Math.Min(indicatorRows.Length, RowCount(type));
-            for (int j = 0; j < count; j++)
+            var row = Document.RowAt(First, E.None, false, j);
+            if (row.Type != last)
             {
-                var row = Document.RowAt(First, type, false, j);
-                int k = n;
-                while (k > 0 && indicatorRows[k - 1].Order > row.Order)
-                {
-                    if (k < indicatorRows.Length) indicatorRows[k] = indicatorRows[k - 1];
-                    k--;
-                }
-                if (k == indicatorRows.Length) break;
-                indicatorRows[k] = row;
-                if (n < indicatorRows.Length) n++;
+                last = row.Type;
+                angled = last != E.None && GCS.levelEventsInfo.TryGetValue(GCS.levelEventTypeString[last], out var info) &&
+                    info.propertiesInfo.ContainsKey("angleOffset");
             }
+            if (angled) indicatorRows[n++] = row;
         }
         for (int i = 0; i < n; i++)
         {
@@ -112,7 +106,6 @@ internal sealed partial class EditorView
     private void DisposeAuxiliary()
     {
         foreach (var indicator in indicators) if (indicator) Object.Destroy(indicator.gameObject);
-        offsets.Clear();
     }
 
     private struct Segment
@@ -125,7 +118,6 @@ internal sealed partial class EditorView
     private readonly Segment[] segments = new Segment[512];
     private readonly Segment[] overlay = new Segment[4];
     private readonly (int Id, Vector3 At)[] labels = new (int, Vector3)[256];
-    private readonly Dictionary<long, LevelEvent> offsets = new();
     private readonly FloorTemplateCache.Template stroke = FloorTemplateCache.Quad(new Rect(-.5f, -.5f, 1, 1), new Rect(0, 0, 1, 1));
     private int lines, numbers, outline;
     private bool auxiliaryLod;
@@ -176,12 +168,8 @@ internal sealed partial class EditorView
             Vector3 at = prev.Pose.Position + ADOBase.controller.baseFloorDimensions.x * new Vector3(Mathf.Sin(a), Mathf.Cos(a));
             for (int i = 0; i < offsetsHere && lines < segments.Length; i++)
             {
-                var row = Document.RowAt(id, E.PositionTrack, false, i);
-                if (!offsets.TryGetValue(row.Key, out var value))
-                {
-                    if (offsets.Count >= 1024) offsets.Clear();
-                    offsets[row.Key] = value = Document.EditCopy(row.Key);
-                }
+                // Only read here, so the document's own event will do.
+                var value = ((EditorDocument)Document).InspectorItem(Document.RowAt(id, E.PositionTrack, false, i)).Value;
                 if (!value.active || value.GetBool("justThisTile")) continue;
                 var end = at + (Vector3)value.Get<Vector2>("positionOffset") * tile;
                 if ((end - at).sqrMagnitude < .0025f) continue;

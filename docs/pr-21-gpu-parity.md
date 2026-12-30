@@ -25,7 +25,13 @@ top-origin velocity flip. Vulkan needed an unrolled depth gather. Both needed
 a loop for the empty-depth gather to avoid one-channel rounding errors in
 camera pans. The separate zero-radius movie blur passed on OpenGL Core only.
 
-Windows Direct3D 11, Windows Vulkan and macOS Metal were compiled only. Their
+On Windows Direct3D 11 (RTX 5060) the 27 filter runs of the portable bundle
+were exact, but its motion blur failed the self-test. Direct3D 11 therefore
+keeps the programs of `BuildDirect3D11.py`, built before `MotionBlur.shader`
+was ported. They pass, including the new camera pan. Rebuilding them needs the
+self-test on a real Windows player.
+
+Windows Vulkan and macOS Metal were compiled only. Their
 driver self-tests and performance still need verification on those systems.
 
 The managed suite without Seedbean and Quartz fails the zero-allocation pose

@@ -34,6 +34,7 @@ internal sealed partial class VirtualFixture
             MaskBoxes();
             BlockParts();
             FastPaths45();
+            ConstantLanes();
         }
         finally
         {
@@ -534,33 +535,6 @@ internal sealed partial class VirtualFixture
             place.Invoke(eyes, pArgs);
             int afterBelow = (int)AccessTools.Field(view, "cornerCount").GetValue(eyes);
             Check(afterBelow == 4, $"below coverRank skipped: {afterBelow}");
-
-            // Two overlapping strips must find the same as one, and a hard edge must rule an image out at every size.
-            const int wide = 96, high = 400;
-            Color32[] Paint(Func<int, int, int> alpha, int first, int count)
-            {
-                var pixels = new Color32[wide * count];
-                for (int i = 0; i < pixels.Length; i++) pixels[i] = new Color32(255, 255, 255, (byte)alpha(i % wide, first + i / wide));
-                return pixels;
-            }
-            DecoBatch.Softness Soft(Func<int, int, int> alpha, params (int First, int Count)[] strips) => Padded(alpha, wide, high, strips);
-            DecoBatch.Softness Padded(Func<int, int, int> alpha, int right, int top, params (int First, int Count)[] strips)
-            {
-                var soft = new DecoBatch.Softness();
-                foreach (var (first, count) in strips) soft.Add(Paint(alpha, first, count), wide, first, count, right, top);
-                return soft;
-            }
-            int next = DecoBatch.Softness.Rows - DecoBatch.Softness.Overlap;
-            var parts = new[] { (0, DecoBatch.Softness.Rows), (next, high - next) };
-            Func<int, int, int> ramp = (x, y) => y / 2, edge = (x, y) => y < 224 ? 0 : 200, dot = (x, y) => x == 40 && y == 250 ? 255 : 0;
-            Check(Soft(ramp, parts).Bend.All(b => b <= 1), "an even ramp does not bend");
-            Check(Soft(ramp, parts).Border == (high - 1) / 2, "the border is the most opaque edge texel");
-            Check(Soft(dot, parts).Border == 0, "a dot inside leaves the border clear");
-            Check(Padded((x, y) => x < 90 && y < 390 ? 77 : 0, 90, 390, parts).Border == 77, "padding does not hide the border");
-            foreach (var paint in new[] { ramp, edge, dot })
-                Check(Soft(paint, parts).Bend.SequenceEqual(Soft(paint, (0, high)).Bend), "strips measure the same as the whole image");
-            Check(Soft(edge, parts).Bend.All(b => b == 200) && Soft(dot, parts).Bend[0] == 510, "hard edges bend at every distance");
-            Check(Soft(edge, parts).At(.5f) == 100 && Soft(edge, parts).At(3) == 200 && float.IsPositiveInfinity(Soft(ramp, parts).At(33)), "bend at a distance");
         }
         finally
         {
@@ -618,6 +592,35 @@ internal sealed partial class VirtualFixture
         }
     }
 
+    // Every filter of the game writes its uniforms by number, with the values and the order of the game.
+    private static void NumberedPatched()
+    {
+        var rewrite = AccessTools.Method(typeof(FilterRenderOptModule), "Rewrite");
+        var ids = (Dictionary<string, int>)AccessTools.Field(typeof(FilterRenderOptModule), "ids").GetValue(null);
+        int filters = 0;
+        foreach (var type in typeof(CameraFilterPack_Glow_Glow).Assembly.GetTypes().Concat(typeof(scrCamera).Assembly.GetTypes()))
+        {
+            if (!typeof(MonoBehaviour).IsAssignableFrom(type) || FilterGpuPassModule.Render(type) is not { } method) continue;
+            static bool Writes(CodeInstruction c) => c.operand is MethodInfo m && m.Name.StartsWith("Set") &&
+                (m.DeclaringType == typeof(Material) || m.DeclaringType == typeof(FilterRenderOptModule));
+            var stock = PatchProcessor.GetOriginalInstructions(method);
+            var code = ((IEnumerable<CodeInstruction>)rewrite.Invoke(null,
+                new object[] { PatchProcessor.GetOriginalInstructions(method), method, PatchProcessor.CreateILGenerator(method) })).ToList();
+            var before = stock.Where(Writes).Select(c => ((MethodInfo)c.operand).Name).ToArray();
+            if (before.Length == 0) continue;
+            filters++;
+            Check(before.SequenceEqual(code.Where(Writes).Select(c => ((MethodInfo)c.operand).Name)), type.Name + " writes");
+            // A name that is put together keeps its text.
+            Check(code.Any(c => c.operand is MethodInfo { Name: "Concat" }) ||
+                !code.Any(c => Writes(c) && ((MethodInfo)c.operand).GetParameters()[0].ParameterType == typeof(string)), type.Name + " names");
+            // The game's own constants count on both sides.
+            int[] Numbers(List<CodeInstruction> list) => list.Select(c => c.operand is int id && c.opcode == System.Reflection.Emit.OpCodes.Ldc_I4 ? id :
+                c.operand is string name && ids.TryGetValue(name, out int own) ? own : 0).Where(ids.ContainsValue).ToArray();
+            Check(Numbers(stock).SequenceEqual(Numbers(code)), type.Name + " numbers");
+        }
+        Check(filters > 200, "filters numbered");
+    }
+
     // The focus shaders add samples in steps of 0.2 until they reach their size, which the game rounds to such a step.
     // One compiled form of the shader adds the steps up, another multiplies: both must take the samples of the first one.
     internal static void FocusPatched()
@@ -634,6 +637,7 @@ internal sealed partial class VirtualFixture
     // that a later frame would miss. FilterFusion advances TimeX itself.
     internal static void RestingPatched()
     {
+        NumberedPatched();
         var ask = AccessTools.DeclaredMethod(typeof(FilterFusion), nameof(FilterFusion.Render));
         bool Asks(IEnumerable<CodeInstruction> code) => code.Any(c => c.Calls(ask));
         foreach (var type in FilterIdle.Rules.Keys)

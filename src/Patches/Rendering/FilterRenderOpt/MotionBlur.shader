@@ -40,7 +40,12 @@ Pixel Blit(appdata_img v, bool deep) {
     Pixel o;
     o.position = UnityObjectToClipPos(v.vertex);
     o.uv = v.texcoord;
+    // On Direct3D 11 the self-test fails with a sampler here.
+    #if defined(SHADER_API_D3D11)
+    bool seen = _PotatoSeen.Load(int3(0, 0, 0)).x == _Stamp || _MainTex_TexelSize.y < 0.0;
+    #else
     bool seen = _PotatoSeen.SampleLevel(sampler_PotatoSeen, 0.5, 0).x == _Stamp || _MainTex_TexelSize.y < 0.0;
+    #endif
     // Keep both selections explicit: GLCore can miscompile the negated boolean in the deep pass.
     float4 clipped = float4(2.0, 2.0, 2.0, 1.0);
     o.position = seen ? (deep ? o.position : clipped) : (deep ? clipped : o.position);

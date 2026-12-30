@@ -17,7 +17,14 @@ internal sealed class HitsoundPcm
     internal HitsoundPcm(float[] raw, int channels, int frequency, int rate, bool live = false)
     {
         Channels = Math.Min(channels, 2);
-        foreach (float sample in raw) Peak = Math.Max(Peak, Math.Abs(sample));
+        // Math.Abs is a call into Mono for every sample.
+        float peak = 0;
+        foreach (float sample in raw)
+        {
+            float level = sample < 0 ? -sample : sample;
+            if (level > peak || level != level) peak = level;
+        }
+        Peak = peak;
         int frames = raw.Length / channels;
         Frames = Math.Max(1, checked((int)Math.Round((double)frames * rate / frequency)));
         if (frequency == rate && channels == Channels) { Samples = raw; return; }
@@ -121,18 +128,15 @@ internal struct HitsoundVoice
     internal long At, End;
     internal float Gain, Pitch;
     internal int Skip;
-    internal bool Loop;
 
-    internal HitsoundVoice(HitsoundPcm clip, long at, float gain, long end = long.MaxValue,
-        bool loop = false, float pitch = 1, int skip = 0)
+    internal HitsoundVoice(HitsoundPcm clip, long at, float gain, long end = long.MaxValue, float pitch = 1, int skip = 0)
     {
         Clip = clip;
         At = at;
         Gain = gain;
         Pitch = pitch;
         Skip = skip;
-        Loop = loop;
-        End = loop ? end : Math.Min(end, at + (long)Math.Ceiling((clip.Frames - skip) / (double)pitch));
+        End = Math.Min(end, at + (long)Math.Ceiling((clip.Frames - skip) / (double)pitch));
     }
 }
 
@@ -171,14 +175,9 @@ internal sealed class HitsoundTimeline
     internal static long ScheduledFrame(double time, int rate) => (long)Math.Floor(time * rate + 1e-7);
 
     // Keep one open window per clip, including interleaved kick/hat bursts.
-    internal void Add(HitsoundPcm pcm, long at, float volume, long end = long.MaxValue, int count = 1)
+    internal void Add(HitsoundPcm pcm, long at, float volume, int count = 1)
     {
-        if (!(volume > 0) || !float.IsFinite(volume) || end <= at || count <= 0) return;
-        if (end != long.MaxValue)
-        {
-            Append(new HitsoundVoice(pcm, at, volume, end, true));
-            return;
-        }
+        if (!(volume > 0) || !float.IsFinite(volume) || count <= 0) return;
         if (trains != null)
         {
             if (lastTrain?.Clip != pcm && !trains.TryGetValue(pcm, out lastTrain))
@@ -393,13 +392,13 @@ internal sealed class HitsoundDsp
         {
             ref var other = ref voices[i];
             if (other.End <= v.At) { slot = i; continue; }
-            if (other.Loop || other.Clip != v.Clip) continue;
+            if (other.Clip != v.Clip) continue;
             copies++;
             if (oldest < 0 || other.At < voices[oldest].At) oldest = i;
         }
-        // Reserve room for different transients and holds in a sustained wall of identical hits.
-        if (copies >= MaxCopies && !v.Loop) slot = oldest;
-        if (copies >= HitsoundTimeline.ExactHits && !v.Loop) v.Gain *= 2f / (float)Math.Sqrt(copies + 1);
+        // Reserve room for different transients in a sustained wall of identical hits.
+        if (copies >= MaxCopies) slot = oldest;
+        if (copies >= HitsoundTimeline.ExactHits) v.Gain *= 2f / (float)Math.Sqrt(copies + 1);
         if (slot == MaxVoices)
         {
             slot = 0;
@@ -422,7 +421,7 @@ internal sealed class HitsoundDsp
         float gain = v.Gain;
         int stride = pcm.Channels;
         double pos = v.Skip + (first - v.At) * (double)v.Pitch;
-        if (channels == 2 && v.Pitch == 1 && !v.Loop)
+        if (channels == 2 && v.Pitch == 1)
         {
             int p = (int)pos * stride;
             if (stride == 1)
@@ -438,20 +437,17 @@ internal sealed class HitsoundDsp
                 for (int i = 0; i < count * 2; i++) dst[d++] += src[p++] * gain;
             return;
         }
-        if (v.Loop) pos %= pcm.Frames;
         for (int i = 0; i < count; i++, d += channels)
         {
             int frame = (int)pos;
             if (frame >= pcm.Frames) break;
             float f = (float)(pos - frame);
             int a = frame * stride, b = a + stride;
-            if (v.Loop && b == src.Length) b = 0;
             float l = src[a] + f * ((b < src.Length ? src[b] : 0) - src[a]);
             float r = stride == 1 ? l : src[a + 1] + f * ((b < src.Length ? src[b + 1] : 0) - src[a + 1]);
             if (channels == 1) dst[d] += (l + r) * .5f * gain;
             else { dst[d] += l * gain; dst[d + 1] += r * gain; }
             pos += v.Pitch;
-            if (v.Loop && pos >= pcm.Frames) pos -= pcm.Frames;
         }
     }
 }

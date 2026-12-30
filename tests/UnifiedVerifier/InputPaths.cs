@@ -189,6 +189,15 @@ static partial class Program
                 fft.Run(data, true);
                 for (int i = 0; i < data.Length; i++)
                     Require(Math.Abs(data[i] / n - orig[i]) < 1e-4f, $"HitsoundFft roundtrip N={n} at {i}");
+                for (int at = 0; at < n; at += n < 2048 ? 1 : 97)
+                {
+                    Array.Clear(data, 0, data.Length);
+                    data[at * 2] = .3f + at;
+                    fft.Run(data, false);
+                    for (int i = 0; i < orig.Length; i++) orig[i] = float.NaN;
+                    fft.Impulse(orig, at, .3f + at);
+                    Require(data.AsSpan().SequenceEqual(orig), $"HitsoundFft impulse N={n} at {at}");
+                }
             }
             var pcm1 = new HitsoundPcm(new[] { 0.5f, -0.25f, 0.25f, 0.125f }, 2, 44100, 44100);
             var pcm2 = new HitsoundPcm(new[] { -0.125f, 0.5f, 0.75f, -0.5f }, 2, 44100, 44100);
@@ -203,6 +212,40 @@ static partial class Program
             Require(Math.Abs(mixBlock[20] - 0.5f) < 1e-4f && Math.Abs(mixBlock[21] - (-0.25f)) < 1e-4f &&
                 Math.Abs(mixBlock[22] - (0.25f - 0.0625f)) < 1e-4f && Math.Abs(mixBlock[23] - (0.125f + 0.25f)) < 1e-4f &&
                 Math.Abs(mixBlock[24] - 0.375f) < 1e-4f && Math.Abs(mixBlock[25] - (-0.25f)) < 1e-4f, "HitsoundConvolver overlap parity");
+            // A clip of five blocks with few hits holds one input buffer for each hit, also after a jump back.
+            var longClip = new HitsoundPcm(Enumerable.Range(0, 300).Select(i => (float)Math.Sin(i * .7 + 1) * .2f).ToArray(), 1, 44100, 44100);
+            var sparse = new HitsoundTrain(longClip);
+            var sparseHits = new[] { 5, 70, 71, 400, 900 };
+            foreach (int at in sparseHits) sparse.Add(at, 1, 1);
+            sparse.Finish();
+            var once = new HitsoundTrain(new HitsoundPcm(longClip.Samples, 1, 44100, 44100));
+            once.Add(130, 1, 1);
+            once.Finish();
+            var sparseMix = new HitsoundConvolver(new[] { sparse, once }, 64, 44100);
+            Require(sparse.Free.Length == 5 && once.Free.Length == 1, "HitsoundConvolver input buffers");
+            foreach (int from in new[] { 0, 33, 640, 128 })
+                for (int at = from; at < from + 1300; at += 64)
+                {
+                    Array.Clear(mixBlock, 0, mixBlock.Length);
+                    sparseMix.Render(mixBlock, 2, at);
+                    for (int i = 0; i < 64; i++)
+                    {
+                        float expected = 0;
+                        foreach (int hit in sparseHits.Append(130))
+                            if (at + i - hit is >= 0 and < 300) expected += longClip.Samples[at + i - hit];
+                        Require(Math.Abs(mixBlock[i * 2] - expected) < 1e-4f && Math.Abs(mixBlock[i * 2 + 1] - expected) < 1e-4f,
+                            $"HitsoundConvolver sparse frame {at + i} after {from}");
+                    }
+                }
+            var offline = new OfflineHitsounds(44100);
+            var mixBuffer = AccessTools.Field(typeof(OfflineHitsounds), "buffer");
+            offline.Mix(0, new double[666], 2, 1);
+            object firstBuffer = mixBuffer.GetValue(offline);
+            offline.Mix(333, new double[668], 2, 1);
+            offline.Mix(667, new double[666], 2, 1);
+            Require(ReferenceEquals(firstBuffer, mixBuffer.GetValue(offline)), "OfflineHitsounds keeps both frame lengths");
+            using (var lease = ScratchList<int>.Rent()) for (int i = 0; i < 5000; i++) lease.Value.Add(i);
+            using (var lease = ScratchList<int>.Rent()) Require(lease.Value.Capacity >= 5000, "ScratchList keeps its capacity");
             var lvl = new HitsoundLeveler(44100);
             var zeros = new float[256];
             lvl.Run(zeros, 2);

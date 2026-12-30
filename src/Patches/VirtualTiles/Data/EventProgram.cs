@@ -16,6 +16,8 @@ internal sealed partial class VirtualFloorStore
     private readonly HashSet<int> hitboxCommands = new();
     private readonly HashSet<string> hitboxTags = new(StringComparer.Ordinal);
     private int next;
+    // Whether timed still holds every timed command in the order that the compiler gave it.
+    private bool ordered;
     private bool cameraLow, paused, hasManager = true;
     private double frameSong;
     internal List<VirtualEvent> Commands => commands;
@@ -34,6 +36,7 @@ internal sealed partial class VirtualFloorStore
         Program = null;
         commands.Clear(); prep.Clear(); timed.Clear(); buckets.Clear(); inputs.Clear(); hitboxCommands.Clear();
         next = 0;
+        ordered = false;
     }
 
     private static bool NoneTag(string tag) => tag is "NONE" or "无" or "無" or "AUCUN" or "ŽÁDNÝ" or "NICHTS";
@@ -95,7 +98,9 @@ internal sealed partial class VirtualFloorStore
         commands.Add(new VirtualEvent { Type = E.MoveCamera, SourceId = -1, DisableIfMin = !cameraLow });
         bool checkHitbox = !hasManager || hitboxTags.Count != 0;
         bool hasInputEvents = false;
-        for (int pass = 0; pass < 2; pass++)
+        // Most charts have no event with a background image.
+        int passes = Array.Exists(read, static r => r.Image) ? 2 : 1;
+        for (int pass = 0; pass < passes; pass++)
         {
             bool image = pass == 1;
             var repeat = new Dictionary<(int, string), LevelEvent>();
@@ -212,10 +217,20 @@ internal sealed partial class VirtualFloorStore
         }
         int cmdCount = commands.Count;
         if (prep.Capacity < cmdCount) prep.Capacity = cmdCount;
-        for (int i = 0; i < cmdCount; i++) prep.Add(i);
         // The rows already come in floor order unless a repetition or background image follows them.
-        for (int i = 1; i < cmdCount; i++)
-            if (commands[prep[i - 1]].FloorId > commands[prep[i]].FloorId) { prep.Sort(PrepOrder); break; }
+        int sorted = 1;
+        while (sorted < cmdCount && commands[sorted - 1].FloorId <= commands[sorted].FloorId) sorted++;
+        if (sorted >= cmdCount) for (int i = 0; i < cmdCount; i++) prep.Add(i);
+        else
+        {
+            // Count the commands of every floor. Those of one floor keep their order.
+            var places = new int[Count + 1];
+            for (int i = 0; i < cmdCount; i++) places[commands[i].FloorId + 1]++;
+            for (int i = 1; i < Count; i++) places[i] += places[i - 1];
+            var order = new int[cmdCount];
+            for (int i = 0; i < cmdCount; i++) order[places[commands[i].FloorId]++] = i;
+            prep.AddRange(order);
+        }
         HashSet<int> inputCommands = null;
         if (hasInputEvents)
         {
@@ -288,6 +303,7 @@ internal sealed partial class VirtualFloorStore
             if (!item.Manual && !item.RunOnHit && cm == 0) timed.Add(i);
         }
         SortTimed();
+        ordered = true;
         IndexRanges();
     }
 
@@ -315,19 +331,23 @@ internal sealed partial class VirtualFloorStore
     // Array.Sort isn't stable and costs two calls for every comparison.
     private void SortTimed()
     {
-        int n = timed.Count, runs = 0;
-        var order = timed.ToArray();
+        int n = timed.Count;
+        if (n <= 1) return;
         var keys = new double[n];
-        // Where each ascending run starts. Floor order is mostly time order, so there are few.
-        var starts = new int[n + 1];
+        int runs = 0;
         for (int i = 0; i < n; i++)
         {
-            var item = commands[order[i]];
+            var item = commands[timed[i]];
             keys[i] = item.StartTime - item.StartEffectOffset;
-            if (i == 0 || keys[i - 1] > keys[i]) starts[runs++] = i;
+            if (i == 0 || keys[i - 1] > keys[i]) runs++;
         }
-        if (runs <= 1) return;
+        if (runs == 1) return;
+        // Where each ascending run starts. Floor order is mostly time order, so there are few.
+        var starts = new int[runs + 1];
+        runs = 0;
+        for (int i = 0; i < n; i++) if (i == 0 || keys[i - 1] > keys[i]) starts[runs++] = i;
         starts[runs] = n;
+        var order = timed.ToArray();
         var merged = new int[n];
         var times = new double[n];
         while (runs > 1)
@@ -351,8 +371,7 @@ internal sealed partial class VirtualFloorStore
             (keys, times) = (times, keys);
             (order, merged) = (merged, order);
         }
-        timed.Clear();
-        timed.AddRange(order);
+        for (int i = 0; i < n; i++) timed[i] = order[i];
     }
 
     internal void Dispatch(int id, VirtualPhase phase, IVirtualSink sink)
@@ -387,7 +406,6 @@ internal sealed partial class VirtualFloorStore
         next = 0;
         floorOrder = id == 0;
         ResetAttempt((float)time);
-        timed.Clear();
         int checkpoint = -1;
         if (id != 0)
             foreach (int index in prep)
@@ -396,7 +414,15 @@ internal sealed partial class VirtualFloorStore
                 if (item.FloorId > id) break;
                 if ((item.ConditionalMask & 256) != 0) checkpoint = item.FloorId;
             }
-        foreach (int index in prep)
+        bool same = ordered && checkpoint < 0;
+        ordered = false;
+        if (same && id == 0)
+        {
+            SeekStart((float)time, sink);
+            return;
+        }
+        if (!same) timed.Clear();
+        if (!same) foreach (int index in prep)
         {
             var item = commands[index];
             if (item.RunOnHit || (item.Manual || item.ConditionalMask != 0) &&
@@ -404,7 +430,7 @@ internal sealed partial class VirtualFloorStore
             if (item.Type == E.PlaySound) { item.StartEffectOffset = 1; commands[index] = item; }
             timed.Add(index);
         }
-        if (id != 0) SortTimed();
+        if (id != 0 && !same) SortTimed();
         int remaining = 0;
         for (int j = 0; j < timed.Count; j++)
         {
@@ -421,6 +447,41 @@ internal sealed partial class VirtualFloorStore
         }
         timed.RemoveRange(remaining, timed.Count - remaining);
         if (id == 0) SortTimed();
+    }
+
+    // The first floor gets its scrubs in floor order. The compiled order stays right unless a sound had to start later.
+    private void SeekStart(double time, IVirtualSink sink)
+    {
+        bool moved = false;
+        foreach (int index in prep)
+        {
+            var item = commands[index];
+            if (item.RunOnHit || item.Manual || item.ConditionalMask != 0) continue;
+            if (item.Type == E.PlaySound)
+            {
+                item.StartEffectOffset = Math.Max(.1, Math.Min(item.StartTime - time, 1));
+                moved |= item.StartEffectOffset != 1;
+                commands[index] = item;
+            }
+            Deliver(in item, VirtualPhase.Scrub, time, sink);
+        }
+        int remaining = 0;
+        if (moved)
+            foreach (int index in prep)
+            {
+                var item = commands[index];
+                if (!item.RunOnHit && !item.Manual && item.ConditionalMask == 0) timed[remaining++] = index;
+            }
+        int count = timed.Count;
+        remaining = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int index = timed[i];
+            var item = commands[index];
+            if (item.StartTime - time > (item.Type == E.PlaySound ? .10000000149011612 : 0)) timed[remaining++] = index;
+        }
+        timed.RemoveRange(remaining, count - remaining);
+        if (moved) SortTimed();
     }
 
     internal void Advance(double songTime, IVirtualSink sink)

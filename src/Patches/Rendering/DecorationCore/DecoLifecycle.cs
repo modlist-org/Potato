@@ -122,11 +122,14 @@ internal sealed partial class DecoStore
     private static void Clear(scrDecorationManager __instance)
     {
         if (ReferenceEquals(Current?.manager, __instance) || ReferenceEquals(scanned, __instance)) Release();
+        // The game destroys them all now. With no store nothing else drops them, and each one keeps its chart in memory.
+        testers.Clear();
     }
 
     private static void Destroy(scnGame __instance)
     {
         if (ReferenceEquals(Current?.manager, __instance.decManager) || ReferenceEquals(scanned, __instance.decManager)) Release();
+        testers.Clear();
         DecoBatch.ReleaseCells();
         Plan.Clear();
     }

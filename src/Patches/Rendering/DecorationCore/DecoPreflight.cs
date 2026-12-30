@@ -501,6 +501,7 @@ internal sealed partial class DecoStore
                     foreach (var id in ids) RejectRow(id, Reject.IndexLimit);
         var loaded = refreshed;
         string directory = Path.GetDirectoryName(game.levelPath);
+        if (editor) EditorSession.CheckImages(game.imgHolder, directory);
         HashSet<int> missing = null;
         string lastName = null;
         TextureManager.CustomSprite lastImage = null;

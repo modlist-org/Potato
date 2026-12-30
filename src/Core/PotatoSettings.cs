@@ -29,7 +29,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool ReleaseClosedEditor = true;
     public bool BulkEditorPicking = false;
     public bool PrewarmRecolorMeshes = false;
-    // BC3 takes a quarter of the graphics memory. Lossy: off keeps the exact pixels.
+    // BC7 takes a quarter of the graphics memory. Lossy: off keeps the exact pixels, but charts with many images then run
+    // at half the speed or less on a card with 8 GB.
     public bool CompressTextures = true;
 
     // Gameplay & VFX
@@ -71,8 +72,6 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool RenderCulling = true;
     // Off ties a depth to its text, masks and native images, so none of its images is batched.
     public bool InterleaveNativeImages = true;
-    // Lossy: many overlapping soft images are drawn at a lower resolution. Pixels change by a few steps of 255 at most.
-    public bool MergeSoftImages;
 
     // Audio & GC
     public bool AudioAndHitsoundOpt = true;
@@ -87,5 +86,17 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool RecordHitchTiles = true;
     public bool EnableTelemetryOverlay = false;
 
-    public override void Save(UnityModManager.ModEntry entry) => Save(this, entry);
+    // Files without it can be from when FastMovieBlur was on by default.
+    public int Revision;
+
+    internal void Upgrade()
+    {
+        if (Revision < 1) FastMovieBlur = false;
+    }
+
+    public override void Save(UnityModManager.ModEntry entry)
+    {
+        Revision = 1;
+        Save(this, entry);
+    }
 }

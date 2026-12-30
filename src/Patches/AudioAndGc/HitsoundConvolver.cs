@@ -19,8 +19,9 @@ internal sealed class HitsoundTrain
 
     // Audio thread only.
     internal HitsoundSpectrum Spectrum;
-    internal float[][] Input;
-    internal bool[] Filled;
+    internal float[][] Input; // Null for a block without onsets.
+    internal float[][] Free;
+    internal int FreeCount;
     internal int Slot;
     internal int Cursor;
 
@@ -121,6 +122,46 @@ internal sealed unsafe class HitsoundFft
         {
             cos[i] = (float)Math.Cos(2 * Math.PI * i / Size);
             sin[i] = (float)-Math.Sin(2 * Math.PI * i / Size);
+        }
+    }
+
+    private static HitsoundFft last;
+
+    // Main thread. The tables never change, so every plan can share them.
+    internal static HitsoundFft For(int atLeast) =>
+        last != null && last.Size >= atLeast && last.Size / 2 < atLeast ? last : last = new HitsoundFft(atLeast);
+
+    // What Run gives for one real sample in an empty block. Each stage fills the other half of what the last one made,
+    // with the same products, so the block needs no clearing.
+    internal void Impulse(float[] x, int at, float gain)
+    {
+        int j = reversed[at];
+        fixed (float* px = x, pcos = cos, psin = sin)
+        {
+            px[j * 2] = gain;
+            px[j * 2 + 1] = 0;
+            for (int half = 1; half < Size; half <<= 1)
+            {
+                float* low = px + (j & -half & ~half) * 2, high = low + half * 2;
+                if ((j & half) == 0)
+                {
+                    Buffer.MemoryCopy(low, high, half * 8, half * 8);
+                    continue;
+                }
+                int step = Size / (half << 1);
+                for (int k = 0; k < half; k++, low += 2, high += 2)
+                {
+                    float wr = pcos[k * step], wi = psin[k * step], br = high[0], bi = high[1];
+                    // Run turns by exactly 90 degrees here.
+                    if (half == 2 && k == 1) { wr = 0; wi = -1; }
+                    float r = br * wr - bi * wi;
+                    float im = br * wi + bi * wr;
+                    low[0] = r;
+                    low[1] = im;
+                    high[0] = -r;
+                    high[1] = -im;
+                }
+            }
         }
     }
 
@@ -241,7 +282,7 @@ internal sealed unsafe class HitsoundConvolver
     {
         this.block = block > 0 ? block : 1024;
         blockChunks = (this.block + VolStep - 1) >> VolStepShift;
-        fft = new HitsoundFft(this.block * 2);
+        fft = HitsoundFft.For(this.block * 2);
         trains = new HitsoundTrain[source.Count];
         source.CopyTo(trains, 0);
         history = 1;
@@ -256,8 +297,10 @@ internal sealed unsafe class HitsoundConvolver
             int parts = train.Spectrum.Parts.Length;
             history = Math.Max(history, parts);
             train.Input = new float[parts][];
-            train.Filled = new bool[parts];
-            for (int i = 0; i < parts; i++) train.Input[i] = new float[fft.Size * 2];
+            // No more blocks than onsets can be filled at once. A long clip that plays once needs a single buffer.
+            train.Free = new float[Math.Min(parts, train.Onsets.Count)][];
+            train.FreeCount = train.Free.Length;
+            for (int i = 0; i < train.Free.Length; i++) train.Free[i] = new float[fft.Size * 2];
         }
         sum = new float[fft.Size * 2];
         tail = new float[this.block * 2];
@@ -352,7 +395,7 @@ internal sealed unsafe class HitsoundConvolver
             if (tailActive) { Array.Clear(tail, 0, tail.Length); tailActive = false; }
             foreach (var train in trains)
             {
-                Array.Clear(train.Filled, 0, train.Filled.Length);
+                for (int i = 0; i < train.Input.Length; i++) Release(train, i);
                 train.Slot = 0;
                 train.Cursor = train.Find(start - (long)train.Spectrum.Parts.Length * block);
             }
@@ -363,6 +406,14 @@ internal sealed unsafe class HitsoundConvolver
         Load(start, 0);
         Combine(output, offset, channels);
         next = start + block;
+    }
+
+    private static void Release(HitsoundTrain train, int slot)
+    {
+        ref var x = ref train.Input[slot];
+        if (x == null) return;
+        train.Free[train.FreeCount++] = x;
+        x = null;
     }
 
     private void Load(long start, int back)
@@ -385,21 +436,24 @@ internal sealed unsafe class HitsoundConvolver
             while (end < count && onsets[end].At < endFrame) end++;
             train.Cursor = end;
 
-            if (!(train.Filled[slot] = i < end)) continue;
-            var x = train.Input[slot];
-            Array.Clear(x, 0, x.Length);
+            Release(train, slot);
+            if (i == end) continue;
+            var x = train.Input[slot] = train.Free[--train.FreeCount];
+            bool single = end - i == 1;
+            if (single) fft.Impulse(x, (int)(onsets[i].At - start), onsets[i].Gain);
+            else Array.Clear(x, 0, x.Length);
             if (back == 0)
             {
                 for (; i < end; i++)
                 {
                     var onset = onsets[i];
                     int rel = (int)(onset.At - start);
-                    x[rel * 2] = onset.Gain;
+                    if (!single) x[rel * 2] = onset.Gain;
                     int chunk = rel >> VolStepShift;
                     if (onset.MaxVol > blockChunkVol[chunk]) blockChunkVol[chunk] = onset.MaxVol;
                 }
             }
-            else
+            else if (!single)
             {
                 for (; i < end; i++)
                 {
@@ -407,7 +461,7 @@ internal sealed unsafe class HitsoundConvolver
                     x[(int)(onset.At - start) * 2] = onset.Gain;
                 }
             }
-            fft.Run(x, false);
+            if (!single) fft.Run(x, false);
         }
     }
 
@@ -426,8 +480,9 @@ internal sealed unsafe class HitsoundConvolver
                 {
                     int s = baseSlot - p;
                     if (s < 0) s += len;
-                    if (!train.Filled[s]) continue;
-                    fixed (float* px = train.Input[s], ph = parts[p])
+                    var input = train.Input[s];
+                    if (input == null) continue;
+                    fixed (float* px = input, ph = parts[p])
                     {
                         if (!any)
                         {

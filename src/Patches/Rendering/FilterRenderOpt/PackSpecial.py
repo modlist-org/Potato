@@ -9,7 +9,7 @@ shaders = {"MotionBlur": (root / "MotionBlur.shader").read_text()}
 join = (root / "FilterJoin.shader").read_text()
 passes = []
 for rounding in range(3):
-    for run in "SG SN GN SGN PC HC BC BP BPC FS FG FN FSG FGN AC AP XG XN XGN CC CW CCW KW KWW BW BCW OC".split():
+    for run in "SG SN GN SGN PC HC BC BP BPC FS FG FN FSG FGN AC AP XG XN XGN XS XSG XSGN CC CW ACW APC CCW KW KWW BW BCW OC".split():
         colour = f"{run[0]}(uv)" if run[0] in "HBFAXO" else f"{run[0]}(TEX(uv), _Steps[0], uv)"
         for step, name in enumerate(run[1:], 0 if run[0] in "HBFAXO" else 1):
             colour = f"{name}(Store{rounding}({colour}), _Steps[{step}], uv)"

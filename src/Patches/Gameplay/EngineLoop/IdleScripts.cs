@@ -35,6 +35,13 @@ internal static class IdleScripts
         typeof(ScrollBarSetSize)
     };
 
+    // Unity calls their Update although it is empty.
+    private static readonly HashSet<Type> empty = new()
+    {
+        typeof(EditorDecorationManager), typeof(scrMenu), typeof(scrDisableIfBooth), typeof(scrDisableIfNotJudge),
+        typeof(scrOnSpecificBeat), typeof(scrPortalUpperPart)
+    };
+
     internal static void Install(Harmony harmony)
     {
         harmony.Patch(AccessTools.PropertySetter(typeof(PlanetSprite), nameof(PlanetSprite.visible)),
@@ -47,6 +54,7 @@ internal static class IdleScripts
 
     // The scans of Pause are slow, so they run during the countdown. It checks again what they found, also after a pause.
     private static Component[][] foundPanel;
+    private static MonoBehaviour[] foundEmpty = Array.Empty<MonoBehaviour>();
     private static PlanetSprite[] foundSprites;
     private static PlanetRenderer[] foundBodies;
     private static scrParticleDecoration[] foundRows;
@@ -56,6 +64,7 @@ internal static class IdleScripts
     {
         if (ADOBase.isLevelEditor && ADOBase.editor.levelEditorCanvas is var canvas && canvas)
             foundPanel = Array.ConvertAll(panel, type => canvas.GetComponentsInChildren(type, false));
+        foundEmpty = Array.FindAll(scripts, script => empty.Contains(script.GetType()));
         foundSprites = Pick<PlanetSprite>(scripts);
         foundBodies = Pick<PlanetRenderer>(scripts);
         foundRows = Pick<scrParticleDecoration>(scripts);
@@ -65,6 +74,7 @@ internal static class IdleScripts
     internal static void Forget()
     {
         foundPanel = null;
+        foundEmpty = Array.Empty<MonoBehaviour>();
         foundSprites = null;
         foundBodies = null;
         foundRows = null;
@@ -87,6 +97,8 @@ internal static class IdleScripts
                 if (Stock(panel[i]))
                     foreach (var item in foundPanel?[i] ?? canvas.GetComponentsInChildren(panel[i], false))
                         if (item is MonoBehaviour script && script && script.isActiveAndEnabled && item.GetType() == panel[i]) Stop(script);
+        foreach (var script in foundEmpty)
+            if (script && script.isActiveAndEnabled && Stock(script.GetType())) Stop(script);
         // Its only callback animates the texture of a sprite that is not drawn.
         if (Stock(typeof(PlanetSprite)))
             foreach (var sprite in foundSprites ?? Find<PlanetSprite>())

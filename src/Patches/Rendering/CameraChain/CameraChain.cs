@@ -70,7 +70,7 @@ internal static partial class CameraChain
                 material = current;
                 fades = current && current.shader.name == "Sprites/Default" && current.HasProperty(ShaderPropertyIds.Color);
             }
-            return fades && material.color.a == 0 && !Renderer.HasPropertyBlock();
+            return fades && material.GetColor(ShaderPropertyIds.Color).a == 0 && !Renderer.HasPropertyBlock();
         }
 
         internal bool Shown(int mask)

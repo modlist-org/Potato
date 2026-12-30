@@ -397,27 +397,33 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         settingsReady = false;
         Store.Advance(song, this);
         Flush();
-        decorations?.Tick(song);
-        filters?.Tick(song);
+        Tick();
+    }
+
+    // The game's own tweens follow the frame time, as the camera does. The song time stands still whenever the audio clock
+    // corrects itself, which shook decorations that move along with the camera.
+    internal void Tick()
+    {
+        double clock = Store.TweenClock;
+        decorations?.Tick(clock);
+        filters?.Tick(clock);
     }
 
     internal void StartData(in VirtualEvent item, double start, bool manual, float? scrub = null)
     {
-        float rate = manual ? ADOBase.conductor.song.pitch : pitch;
-        float duration = item.Duration * rate;
+        float duration = item.Duration;
+        double clock = Store.TweenClock;
         if (scrub.HasValue && duration > 0)
         {
             // ffxPlusBase tests the unscaled end first, then seeks in calibrated tween seconds.
             float t = scrub.Value;
             double end = start + item.Duration;
             if (landing || t >= end || Mathf.Approximately(t, (float)end)) duration = 0;
-            else start = t - (double)(Math.Max(0, (t - (float)start) / rate - scrConductor.calibration_i) * rate);
+            else clock -= Math.Max(0, (t - (float)start) / pitch - scrConductor.calibration_i);
         }
-        if (item.Type == E.MoveDecorations) decorations.Start(index[item.Key], start, duration);
-        else filters.Start(index[item.Key], start, duration);
-        if (!manual) return;
-        decorations?.Tick(start);
-        filters?.Tick(start);
+        if (item.Type == E.MoveDecorations) decorations.Start(index[item.Key], clock, duration);
+        else filters.Start(index[item.Key], clock, duration);
+        if (manual) Tick();
     }
 
     private void VisualSettings()
@@ -550,8 +556,8 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         filters?.Reset();
         // Direct scrubs can precede the first Update, when no frame has supplied calibration yet.
         Store.Seek(StartId, t, this, scrConductor.calibration_i, Time.time, landing);
-        decorations?.Tick(t);
-        filters?.Tick(t);
+        Store.Anchor(Time.timeAsDouble);
+        Tick();
         Pool.UpdatePoses(t);
     }
 

@@ -44,4 +44,13 @@ internal static class ScreenCopy
         if (attached) attached.RemoveCommandBuffer(Last, commands);
         attached = null;
     }
+
+    internal static void Release()
+    {
+        Hide();
+        commands?.Release();
+        commands = null;
+        shown = null;
+        material = null;
+    }
 }

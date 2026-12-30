@@ -206,6 +206,7 @@ internal sealed unsafe class JpegDecoder : IDisposable
         for (int i = 0; i < components; i++)
         {
             long length = CoefficientBytes(i, rows);
+            if (length <= 0 || length > int.MaxValue) return false;
             coefficients[i] = (short*)Marshal.AllocHGlobal((IntPtr)length);
             new Span<byte>(coefficients[i], (int)length).Clear();
             // One row above the batch is kept for the upsampler.

@@ -152,6 +152,16 @@ internal static partial class DecoBatch
     private static Mesh cellMesh;
     private static CommandBuffer cellCommands;
 
+    private static void ReleaseCellScratch()
+    {
+        if (cellMaterial) Object.DestroyImmediate(cellMaterial);
+        if (cellMesh) Object.DestroyImmediate(cellMesh);
+        cellCommands?.Release();
+        cellMaterial = null;
+        cellMesh = null;
+        cellCommands = null;
+    }
+
     private static RenderTexture Cells(Shader program, Texture texture)
     {
         var active = RenderTexture.active;

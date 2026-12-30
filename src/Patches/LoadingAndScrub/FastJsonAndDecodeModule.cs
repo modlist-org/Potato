@@ -405,7 +405,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
     [ThreadStatic] private static int depth;
     [ThreadStatic] private static Dictionary<(TextureManager, string, bool), (string path, int size, bool internalAsset, DateTime time, object asset)> stamps;
 
-    private static void Invalidate() { stamps?.Clear(); LigatureRecords.Prune(); }
+    private static void Invalidate() { stamps?.Clear(); LigatureRecords.Prune(); PaddedImages.Trim(); }
     // Nested loads and forced reloads both start a fresh probe window.
     private static void BeginLoad() { depth++; Invalidate(); }
     private static void EndLoad() { depth--; Invalidate(); }
@@ -457,6 +457,8 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
 
     private static DateTime Timestamp(string path, TextureManager manager, string key, int size, bool internalAsset, bool sprite)
     {
+        if (sprite && EditorSession.Fresh(manager, key, path) && manager.customSprites.TryGetValue(key, out var known) && known?.texture)
+            return known.fileLastModified;
         if (depth <= 0 || string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return TexturePrefetch.Ask(path, sprite).LastWriteTimeUtc;
         var id = (manager, key, sprite);
         object asset = null;

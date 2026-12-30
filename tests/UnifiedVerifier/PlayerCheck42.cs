@@ -67,9 +67,10 @@ public static partial class PlayerCheck
             AccessTools.Method(typeof(VirtualFloorRenderer), "EndCamera").Invoke(renderer, new object[] { camera });
             UnityEngine.Object.Destroy(camera.gameObject);
         }
-        for (int i = 0; i < 10; i++) { moves.Tick(mid); filters.Tick(mid); }
+        double clock = Runtime.Store.TweenClock;
+        for (int i = 0; i < 10; i++) { moves.Tick(clock); filters.Tick(clock); }
         long bytes = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100; i++) { moves.Tick(mid + i * .00001); filters.Tick(mid + i * .00001); }
+        for (int i = 0; i < 100; i++) { moves.Tick(clock + i * .00001); filters.Tick(clock + i * .00001); }
         Check(GC.GetAllocatedBytesForCurrentThread() == bytes, "warmed VFX tick allocation");
         host.Seek(start + 3);
         Check(Field<int>(moves, "count") == 0 && Field<int>(filters, "count") == 0 &&

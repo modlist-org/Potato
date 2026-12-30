@@ -461,7 +461,7 @@ internal static class VirtualGameplayStep
     internal static void Arrive(scrFloor __0)
     {
         if (!Live || !Running || Store.StaticTrack || !__0 || !__0.stickToFloor || !Pool.Owns(__0) ||
-            !Store.EvalLanding(__0.seqID, Time.time, Time.time, out var pose) || __0.tweenRot.Equals(pose.Euler)) return;
+            !Store.EvalLanding(__0.seqID, Time.time, Time.timeAsDouble, out var pose) || __0.tweenRot.Equals(pose.Euler)) return;
         __0.thisTransform.eulerAngles = __0.tweenRot = pose.Euler;
     }
 

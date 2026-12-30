@@ -78,6 +78,7 @@ internal static class TextureBounds
     {
         var (batch, images) = Batch(80, 120, 40, 40, 40, 40, 40, 40, 40, 400);
         Pump(batch, images, 0, 1);
+        if (Get<int>(batch, "longest") != 400) throw new Exception("largest read of the workers");
         Memory(batch, 80, 0);
         Decode(batch, images[0], images[1]);
         // An upload the render thread may not have taken counts twice.
@@ -244,7 +245,7 @@ internal static class TextureBounds
         Set(batch, "limit", limit);
         Set(batch, "added", true);
         var images = sizes.Select((size, i) => new Image { Path = i.ToString(), Owner = batch, Order = i, Step = Step.Sized,
-            Width = size / 4, Height = 1, Cached = new TextureCache.Entry { Width = size / 4, Height = 1 } }).ToArray();
+            Width = size / 4, Height = 1, Cached = new TextureCache.Entry { Width = size / 4, Height = 1, Sizes = new[] { size } } }).ToArray();
         foreach (var image in images) Get<Dictionary<string, Image>>(batch, "images").Add(image.Path, image);
         // Probes finish in any order.
         Get<List<Image>>(batch, "sized").AddRange(Enumerable.Reverse(images));

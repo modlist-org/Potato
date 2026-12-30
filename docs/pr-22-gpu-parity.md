@@ -14,9 +14,9 @@ the separate zero-radius Movie blur shortcut.
 
 The optional two-direction Movie Blur measured a maximum channel difference
 of 3/255 on both APIs in the four-radius self-test (limit 4/255). This is
-not a bound for all images. Both it and reduced-resolution fog default off.
-The random-chain checks used these defaults. Fog quality and performance
-were not measured. Windows D3D11/Vulkan and macOS Metal were compiled only.
+not a bound for all images. It is off by default.
+The random-chain checks used these defaults. Performance
+was not measured. Windows D3D11/Vulkan and macOS Metal were compiled only.
 
 Release and `tests/run.sh` passed with `SeedbeanChart=none QuartzFixture=none`.
 The private chart and companion-mod checks remain unverified.

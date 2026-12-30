@@ -33,12 +33,12 @@ static partial class Program
                 Require(block[i] == ((start + i / 2) % 97 == 0 ? .5f : 0), "impulse frame or channel");
         }
         Console.WriteLine("4.0 DSP 0 samples impulse error PASS");
-        var loop = new HitsoundTimeline(rate);
-        loop.Add(impulse, 0, 1, 100000);
-        loop.Finish();
+        var held = new HitsoundTimeline(rate);
+        held.Add(new HitsoundPcm(Enumerable.Repeat(.5f, 2048).ToArray(), 1, rate, rate), 0, 1);
+        held.Finish();
         for (int i = 0; i < 1000; i++)
         {
-            dsp.Publish(loop);
+            dsp.Publish(held);
             dsp.Render(block, 2, 0);
             Require(block.All(x => x == .5f), "restart");
             dsp.Publish(null);

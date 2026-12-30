@@ -11,6 +11,7 @@ internal sealed class HitsoundClipBank
 {
     private readonly Dictionary<AudioClip, HitsoundPcm> cache = new(RefComparer<AudioClip>.Instance);
     private const int Budget = 16 * 1024 * 1024; // 64 MiB of retained PCM per level.
+    private const int Longest = 1024 * 1024; // Eleven seconds in stereo. The game plays a longer PlaySound without a copy of it.
     private int remaining = Budget;
     internal readonly int Rate;
     internal readonly bool Pan;
@@ -36,7 +37,7 @@ internal sealed class HitsoundClipBank
             if (clip.loadType == AudioClipLoadType.Streaming || clip.channels is < 1 or > 2 ||
                 clip.samples <= 0 || clip.frequency <= 0) return null;
             int length = checked(clip.samples * clip.channels);
-            if (length > remaining || (double)length * Rate / clip.frequency > remaining) return null;
+            if (Math.Max(length, (double)length * Rate / clip.frequency) > Math.Min(remaining, Longest)) return null;
             if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
             if (clip.loadState != AudioDataLoadState.Loaded) return null;
             var raw = new float[length];
@@ -469,7 +470,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         int skip = builtIn ? (int)Math.Round(Math.Max(lead - fx.startEffectOffset, 0) * Rate) : 0;
         if (skip >= pcm.Frames) return false;
         var voice = new HitsoundVoice(pcm, HitsoundTimeline.ScheduledFrame(at - lead, Rate), Math.Min(1f, fx.volume),
-            end, false, Math.Min(3f, fx.pitch), skip);
+            end, Math.Min(3f, fx.pitch), skip);
         return !triggers.Push(voice);
     }
 }

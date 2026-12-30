@@ -91,7 +91,7 @@ internal sealed partial class EditorView
         if (changed || filtered.Count != events.Bound)
         {
             filtered.Clear();
-            for (int i = 0; i < events.Bound; i++) filtered.Add(Document.EditCopy(events.Rows[i].Key));
+            for (int i = 0; i < events.Bound; i++) filtered.Add(((EditorDocument)Document).InspectorItem(events.Rows[i]).Copy(events.Rows[i].Floor));
         }
         content.sizeDelta = new Vector2(content.sizeDelta.x, Math.Min(ScrollLimit, events.Total) * h);
         // Keep the scrollbar proportional while small wheel steps move by individual rows.

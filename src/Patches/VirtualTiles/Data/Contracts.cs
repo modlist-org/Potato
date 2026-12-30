@@ -220,7 +220,7 @@ internal sealed class ChartDraft : IDisposable
     internal readonly List<ActionRef> Actions = new(), Decorations = new();
     private readonly List<byte[]> slabs = new();
     private const int Page = 1 << 20;
-    private long length;
+    private long length, budget;
     // The file of a cached chart. It takes the place of the slabs.
     internal byte[] Packed;
 
@@ -234,7 +234,7 @@ internal sealed class ChartDraft : IDisposable
     internal void Append(List<ActionRef> rows, ActionRef row, byte[] data, int start = 0)
     {
         row.Offset = length;
-        if (length + row.Length > 256L * Page) throw new FormatException("Packed action budget exceeded");
+        Spend(row.Length);
         for (int i = 0; i < row.Length;)
         {
             int offset = (int)(length % Page);
@@ -245,6 +245,21 @@ internal sealed class ChartDraft : IDisposable
             i += n;
         }
         rows.Add(row);
+    }
+
+    private void Spend(long bytes)
+    {
+        if ((budget += bytes) > 256L * Page) throw new FormatException("Packed action budget exceeded");
+    }
+
+    // Takes over the slabs of a worker's part. The result is what the offsets of its rows grow by.
+    internal long Adopt(ChartDraft part)
+    {
+        long start = (long)slabs.Count * Page;
+        Spend(part.budget);
+        slabs.AddRange(part.slabs);
+        length = (long)slabs.Count * Page;
+        return start;
     }
 
     internal Dictionary<string, object> Decode(ActionRef row)

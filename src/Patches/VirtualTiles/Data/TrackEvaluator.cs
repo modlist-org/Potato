@@ -130,7 +130,8 @@ internal sealed partial class VirtualFloorStore
         floor = slot.Floor;
         Eval(id, song, out pose);
     }
-    private float calibration, framePitch, unityTime, volume, tweenTime, clockOrigin;
+    private float calibration, framePitch, unityTime, volume, tweenTime;
+    private double clockOrigin;
     private bool live;
     private int currentId;
     private float chartMinX, chartMaxX, chartMinY, chartMaxY;
@@ -663,15 +664,15 @@ internal sealed partial class VirtualFloorStore
     internal double VisualTime(double song, bool started) => double.IsNegativeInfinity(scrubTime) ? song : !started ? scrubTime :
         Math.Max(Math.Max(song, scrubTime), frames.Count == 0 ? scrubTime : frames[frames.Count - 1].Song);
 
-    internal void SetFrame(double songTime, float unityTime, float tweenTime, float pitch,
+    internal void SetFrame(double songTime, float unityTime, double tweenTime, float pitch,
         float calibration, float volume, int currentId, bool paused)
     {
         FrameVersion++;
         if (frames.Count == 0 && !paused || songTime < frameSong || calibration != this.calibration || pitch != framePitch) Revision++;
         frameSong = songTime;
         this.unityTime = unityTime;
-        if (frames.Count == 0) clockOrigin = tweenTime - (float)((double.IsNegativeInfinity(scrubTime) ? songTime : scrubTime) / songPitch);
-        this.tweenTime = tweenTime - clockOrigin;
+        if (frames.Count == 0 && !anchored) clockOrigin = tweenTime - (float)((double.IsNegativeInfinity(scrubTime) ? songTime : scrubTime) / songPitch);
+        this.tweenTime = (float)(tweenTime - clockOrigin);
         PruneRunning();
         framePitch = pitch;
         this.calibration = calibration;
@@ -688,6 +689,17 @@ internal sealed partial class VirtualFloorStore
             if (frames.Count == 0 || frames[frames.Count - 1].Song <= songTime) frames.Add(f);
         }
     }
+
+    // The tweens of a seek run from that moment, so the frame after it already counts.
+    private bool anchored;
+    internal void Anchor(double tweenTime)
+    {
+        clockOrigin = tweenTime - (float)(scrubTime / songPitch);
+        anchored = true;
+    }
+
+    // The clock of this frame: seconds that follow the frame time, not the song.
+    internal double TweenClock => Clock(frameSong);
 
     private double Clock(double song) => frames.Count != 0 && song == frameSong ? tweenTime : FirstClock(song);
 
@@ -844,6 +856,7 @@ internal sealed partial class VirtualFloorStore
         ClearJournal();
         Revision++;
         scrubTime = time;
+        anchored = false;
         frames.Clear();
         randomIn.Clear(); randomOut.Clear();
         BuildStreams();
@@ -1114,7 +1127,7 @@ internal sealed partial class VirtualFloorStore
                 rainbow.a = paint.Alpha;
                 return rainbow;
             case TrackColorType.Switch: return t % d < d / 2f ? paint.A : paint.B;
-            case TrackColorType.Glow: return Color.Lerp(paint.A, paint.B, (1f - (float)Math.Cos((float)T * (t / d))) / 2f);
+            case TrackColorType.Glow: return Color.LerpUnclamped(paint.A, paint.B, (1f - (float)Math.Cos((float)T * (t / d))) / 2f);
             case TrackColorType.Blink: return Color.Lerp(paint.A, paint.B, t % d / d);
             case TrackColorType.Volume:
                 return Color.Lerp(paint.A, paint.B, paint.Pulse == TrackColorPulse.None ? volume : VolumeAt(time - (d - offset)));
@@ -1279,12 +1292,12 @@ internal sealed partial class VirtualFloorStore
     }
 
     // Stock advances running tweens before a planet lands, and starts new ones after it. False once SetFrame ran in this frame.
-    internal bool EvalLanding(int id, float unityTime, float tweenTime, out TilePose pose)
+    internal bool EvalLanding(int id, float unityTime, double tweenTime, out TilePose pose)
     {
         pose = default;
         if (frames.Count == 0 || unityTime == this.unityTime) return false;
         float clock = this.tweenTime;
-        this.tweenTime = tweenTime - clockOrigin;
+        this.tweenTime = (float)(tweenTime - clockOrigin);
         FrameVersion++;
         try { Eval(id, frameSong, out pose); }
         finally { this.tweenTime = clock; FrameVersion++; }

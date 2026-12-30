@@ -368,13 +368,16 @@ internal sealed partial class EditorView
     internal void Tabs(InspectorPanel panel, int floor)
     {
         if (Count != 1 || floor != First || (uint)floor >= Document.Count) return;
-        if (Document.CountRows(floor, E.None, false) == 0) { panel.HideAllInspectorTabs(); return; }
+        int count = Document.CountRows(floor, E.None, false);
+        if (count == 0) { panel.HideAllInspectorTabs(); return; }
+        Span<bool> held = stackalloc bool[256];
+        for (int i = 0; i < count; i++) held[(byte)Document.RowAt(floor, E.None, false, i).Type] = true;
         E tab = E.None;
         int n = 0;
         E preferred = selection.Tab == E.None ? CachedTab() : selection.Tab;
         foreach (var type in Types)
         {
-            if (type == E.None || Document.CountRows(floor, type, false) == 0) continue;
+            if (type == E.None || !held[(byte)type]) continue;
             if (tab == E.None || type == preferred) tab = type;
             n++;
         }
@@ -387,7 +390,7 @@ internal sealed partial class EditorView
         foreach (RectTransform t in panel.tabs)
         {
             var item = t.GetComponent<InspectorTab>();
-            bool active = item && item.levelEventType != E.None && Document.CountRows(floor, item.levelEventType, false) > 0;
+            bool active = item && item.levelEventType != E.None && held[(byte)item.levelEventType];
             t.gameObject.SetActive(active);
             if (active) t.anchoredPosition = new Vector2(t.anchoredPosition.x, -step * pos++);
         }

@@ -114,6 +114,7 @@ internal static partial class StreamingChartLoader
             foreach (var part in Chunks(true, decoration))
             {
                 int row = 0;
+                long shift = draft.Adopt(part.draft);
                 if (decoration)
                 {
                     int need = draft.Decorations.Count + part.draft.Decorations.Count;
@@ -123,7 +124,8 @@ internal static partial class StreamingChartLoader
                     {
                         var item = record;
                         item.Ordinal = ordinal;
-                        draft.Append(draft.Decorations, item, part.draft.Record(record, out int offset), offset);
+                        item.Offset += shift;
+                        draft.Decorations.Add(item);
                         ordinal = checked(ordinal + 1);
                     }
                     if (part.closed) return true;
@@ -149,7 +151,8 @@ internal static partial class StreamingChartLoader
                     {
                         var item = general[row++];
                         item.Ordinal = ordinal;
-                        draft.Append(draft.Actions, item, part.draft.Record(item, out int offset), offset);
+                        item.Offset += shift;
+                        draft.Actions.Add(item);
                     }
                     TrackRow(id, simple, ordinal);
                     ordinal = checked(ordinal + 1);

@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tests="$PWD/tests"
 game=${GameDir:-"$HOME/.local/share/Steam/steamapps/common/A Dance of Fire and Ice"}
+api=${POTATO_API:-glcore}
+case $api in glcore|vulkan) ;; *) exit 2 ;; esac
 case ${POTATO_PROBE:-} in
     frames|pixels|editor|continuous|textures) : "${ArcheChart:?Set ArcheChart to Arche FULL}" ;;
     blank|fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45|'') ;;
@@ -16,7 +18,7 @@ fi
 root=$(mktemp -d /tmp/potato-player.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{home,chart,Mods/{Potato,Verify}}
-if [[ ${POTATO_PROBE:-} != blank ]]; then
+if [[ ${POTATO_PROBE:-} != blank && ${POTATO_PROBE:-} != decogpu45 ]]; then
     chart=${SeedbeanChart:?Set SeedbeanChart to the original Seedbean chart}
     sha256sum "$chart" > "$root/source.sha"
     if [[ -z ${POTATO_PROBE:-} || $POTATO_PROBE = seedcamera ]]; then cp "$chart" "$root/chart/level.adofai"; fi
@@ -55,12 +57,13 @@ if [[ -n ${POTATO_PROBE:-} ]]; then
     export DISPLAY=:0 __GL_SYNC_TO_VBLANK=0 vblank_mode=0
     timeout -k 5 480 bwrap --die-with-parent --ro-bind / / --tmpfs /tmp \
         --ro-bind /tmp/.X11-unix /tmp/.X11-unix --dev-bind /dev /dev --proc /proc --unshare-net \
-        --bind "$root" "$root" --chdir "$root" ./run.sh ./ADanceOfFireAndIce -force-glcore \
+        --bind "$root" "$root" --chdir "$root" ./run.sh ./ADanceOfFireAndIce "-force-$api" \
         -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -logFile "$root/Player.log" ||
         { tail -100 Player.log; exit 1; }
-    grep -F 'Renderer: NVIDIA GeForce RTX 3060/PCIe/SSE2' Player.log
-    if [[ $POTATO_PROBE != blank ]]; then sha256sum -c source.sha; fi
-    grep 'VT31' Player.log
+    if [[ $api == vulkan ]]; then grep -F 'Vulkan driverversion=' Player.log
+    else grep -Ei 'OpenGL (core|version)|Core Profile' Player.log; fi
+    if [[ -f source.sha ]]; then sha256sum -c source.sha; fi
+    grep -E 'VT31|Filter fusion self-test' Player.log
     grep -q 'VT31 PASS' Player.log
     if [[ $POTATO_PROBE = pixels ]]; then
         mkdir "$CaptureDir"
@@ -68,7 +71,7 @@ if [[ -n ${POTATO_PROBE:-} ]]; then
     fi
     exit 0
 fi
-timeout -k 5 120 xvfb-run -a ./run.sh ./ADanceOfFireAndIce -force-glcore -screen-fullscreen 0 -screen-width 960 -screen-height 540 -logFile "$root/player.log" || { tail -100 player.log; exit 1; }
+timeout -k 5 120 xvfb-run -a ./run.sh ./ADanceOfFireAndIce "-force-$api" -screen-fullscreen 0 -screen-width 960 -screen-height 540 -logFile "$root/player.log" || { tail -100 player.log; exit 1; }
 sha256sum -c source.sha
 grep -E 'VT31|active mods:|3\.0\.8-alpha-|NullReferenceException' player.log
 grep -q 'VT31 PASS' player.log

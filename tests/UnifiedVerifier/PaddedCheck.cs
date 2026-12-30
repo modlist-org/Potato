@@ -228,7 +228,7 @@ internal sealed partial class VirtualFixture
                 CacheWriter.Start();
                 var running = AccessTools.Field(typeof(CacheWriter), "running");
                 for (int i = 0; (int)running.GetValue(null) != 0; i++) { Check(i < 3000, "cache writer finishes"); Thread.Sleep(10); }
-                Check(TextureCache.Find(path, image.Length, image.Time) == null && TextureCache.Find(path, image.Length, image.Time, TextureCache.Packed) == null,
+                Check(TextureCache.Find(path, image.Length, image.Time) == null && TextureCache.Find(path, image.Length, image.Time, TextureCache.Form(TextureFormat.DXT5, false, false)) == null,
                     "a padded image under the name of another form");
                 var owner = new TexturePrefetch();
                 typeof(TexturePrefetch).GetField("packing", Hidden).SetValue(owner, true);
