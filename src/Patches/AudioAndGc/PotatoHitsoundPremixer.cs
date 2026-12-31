@@ -166,7 +166,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
 
     private void OnAudioFilterRead(float[] data, int channels)
     {
-        dsp?.Render(data, channels, HitsoundTimeline.Frame(AudioSettings.dspTime, rate), listenerGain);
+        dsp?.RenderRealtime(data, channels, HitsoundTimeline.Frame(AudioSettings.dspTime, rate), listenerGain);
     }
 
     // Unity applies listener volume to the silent source before the source filter writes PCM.

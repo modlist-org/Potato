@@ -41,8 +41,46 @@ static partial class Program
         }
     }
 
+    static void FrozenDspClock()
+    {
+        var pcm = new HitsoundPcm(Enumerable.Range(1, 192).Select(i => i / 512f).ToArray(), 1, 48000, 48000);
+        var plan = new HitsoundTimeline(48000, every: true);
+        plan.Add(pcm, 0, 1);
+        plan.Finish(64);
+        foreach (bool live in new[] { false, true })
+        {
+            HitsoundDsp CreateBus()
+            {
+                var dsp = new HitsoundDsp(live);
+                var queue = new HitsoundTriggers();
+                if (live) Require(queue.Push(new HitsoundVoice(pcm, 0, 1)), "enqueue tail");
+                dsp.Publish(live ? null : plan, live ? queue : null);
+                return dsp;
+            }
+            var reference = CreateBus();
+            var expected = new float[128];
+            reference.Render(expected, 2, 0);
+            reference.Render(expected, 2, 64);
+            var bus = CreateBus();
+            var block = new float[128];
+            bus.RenderRealtime(block, 2, 0);
+            Require(Math.Abs(block[0] - pcm.Samples[0]) < 1e-5f, $"first block at zero: {block[0]}");
+            for (int i = 0; i < 750; i++)
+            {
+                bus.RenderRealtime(block, 2, 0);
+                Require(block.All(x => x == 0), $"frozen DSP replay (live={live})");
+            }
+            bus.RenderRealtime(block, 2, 64);
+            Require(expected.Any(x => x != 0) && block.SequenceEqual(expected), "resume tail");
+            if (live) continue;
+            bus.RenderRealtime(block, 2, 0);
+            Require(Math.Abs(block[0] - pcm.Samples[0]) < 1e-5f, "backward scrub");
+        }
+    }
+
     static void Verify41()
     {
+        FrozenDspClock();
         Playing();
         Require(Enum.GetNames(typeof(VirtualTileMode)).SequenceEqual(new[] { "Off", "On" }) &&
             (int)VirtualTileMode.Off == 0 && (int)VirtualTileMode.On == 1, "VT enum");

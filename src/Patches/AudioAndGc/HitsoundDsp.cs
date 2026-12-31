@@ -278,6 +278,7 @@ internal sealed class HitsoundDsp
     private readonly PriorityQueue<HitsoundVoice, long> pending;
     private int active, index, seen;
     private long previousEnd;
+    private long lastCallbackStart = long.MinValue;
     private HitsoundTimeline timeline;
     private HitsoundTriggers triggers;
     private int generation;
@@ -296,6 +297,18 @@ internal sealed class HitsoundDsp
         timeline = plan;
         triggers = queue;
         Interlocked.Increment(ref generation);
+    }
+
+    internal void RenderRealtime(float[] output, int channels, long start, float listenerGain = 1)
+    {
+        // Unity can keep calling the filter while listener pause freezes dspTime.
+        if (start == lastCallbackStart)
+        {
+            Array.Clear(output, 0, output.Length);
+            return;
+        }
+        lastCallbackStart = start;
+        Render(output, channels, start, listenerGain);
     }
 
     internal void Render(float[] output, int channels, long start, float listenerGain = 1)
