@@ -27,12 +27,21 @@
     <InternalsVisibleTo Include="UnifiedVerifier" />
     <InternalsVisibleTo Include="PotatoBenchmarks" />
     <Compile Include="src/**/*.cs" />
+    <NativeSource Include="native/build.sh;native/c/*.c;native/c/*.h" />
     <Reference Include="$(Managed)/mscorlib.dll;$(Managed)/System.dll;$(Managed)/System.Core.dll;$(Managed)/System.Xml.dll;$(Managed)/netstandard.dll" Private="false" />
     <Reference Include="$(Managed)/UnityEngine*.dll;$(Managed)/Unity.TextMeshPro.dll;$(Managed)/Unity.Addressables.dll;$(Managed)/Unity.ResourceManager.dll" Private="false" />
     <Reference Include="$(Managed)/Assembly-CSharp.dll;$(Managed)/Assembly-CSharp-firstpass.dll;$(Managed)/RDTools.dll;$(Managed)/DOTween.dll;$(Managed)/SkyHook.Unity.dll;$(Managed)/Rewired_Core.dll" Private="false" />
     <Reference Include="$(UMM)/UnityModManager.dll;$(UMM)/0Harmony.dll" Private="false" />
   </ItemGroup>
-  <!-- One zip for Windows, macOS and Linux. The native libraries go in if native/build.sh made them before. -->
+  <Target Name="BuildNative" BeforeTargets="Package" Condition="'$(BuildNative)' != 'false'"
+          Inputs="@(NativeSource);$(MSBuildProjectFullPath)"
+          Outputs="native/bin/PotatoNative.dll;native/bin/PotatoNative.so;native/bin/PotatoNative-x64.dylib;native/bin/PotatoNative-arm64.dylib">
+    <Exec Command="bash -c &quot;zig version&quot;" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ExitCode" PropertyName="NativeToolCheck" />
+    </Exec>
+    <Exec Command="bash native/build.sh" Condition="'$(NativeToolCheck)' == '0'" />
+    <Warning Condition="'$(NativeToolCheck)' != '0'" Text="Install Bash and Zig 0.17 to rebuild PotatoNative. Packaging only existing binaries." />
+  </Target>
   <Target Name="Package" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
     <PropertyGroup>
       <PackageFolder>$(IntermediateOutputPath)package/</PackageFolder>

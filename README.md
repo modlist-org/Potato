@@ -100,11 +100,7 @@ This makes `bin/Release/Potato.zip`. The same zip is for Windows, macOS and Linu
 2. Unpack `Potato.zip` into `Mods/` under the game directory.
 3. Launch the game and enable **Potato** in Unity Mod Manager.
 
-The native libraries (`PotatoNative.dll`, `.so` and `.dylib`) are optional and make image decoding faster. Without them the decoders in `Potato.dll` or system libraries work. To put them into the zip, install [zig](https://ziglang.org) 0.17, which builds them for all systems on any system, and run this before the build:
-
-```sh
-bash native/build.sh
-```
+With Bash and [Zig](https://ziglang.org) 0.17 on `PATH`, the Release build automatically builds and packages PotatoNative for Windows x64, Linux x64, and macOS Intel and Apple Silicon. Without these tools, it warns and packages any existing binaries in `native/bin`. If a library cannot load, image decoding falls back to `Potato.dll` or system libraries.
 
 Linux and macOS also use these libraries for shared-cache scheduling during play. Windows uses CPU Sets directly.
 This requires multiple equal L3 groups with at least 12 logical processors each. macOS treats placement as a hint.

@@ -70,7 +70,8 @@ public static partial class PlayerCheck
             // The editor's unsaved changes prompt can cancel Application.Quit on a failed assertion.
             if (type == LogType.Exception) { Log("FAIL " + message + "\n" + stack); System.Diagnostics.Process.GetCurrentProcess().Kill(); }
         };
-        Log("loaded");
+        Check(Potato.NativeCodec.Available, "PotatoNative failed to load");
+        Log("loaded with PotatoNative");
         return true;
     }
 

@@ -32,7 +32,7 @@ cp -aL "$game"/{ADanceOfFireAndIce,ADanceOfFireAndIce_Data,Bundles,UnityPlayer.s
 # Exercise the full mod combination even when the live UMM profile disables one of them.
 sed -i -E -e '/<Mod Id="(CalibrationFixer|Potato|Quartz)"/s/Enabled="false"/Enabled="true"/' \
     -e 's/<ShowOnStart>[0-9]+/<ShowOnStart>0/' -e 's/<CheckUpdates>[0-9]+/<CheckUpdates>0/' "$root/UnityModManager/Params.xml"
-cp Info.json bin/Release/netstandard2.1/Potato.dll "$root/Mods/Potato/"
+unzip -q bin/Release/Potato.zip Potato/{Info.json,Potato.dll,PotatoNative.so} -d "$root/Mods"
 if [[ -f "$game/Mods/Potato/Settings.xml" ]]; then cp "$game/Mods/Potato/Settings.xml" "$root/Mods/Potato/"; fi
 if [[ -z ${POTATO_PROBE:-} ]]; then
     cp -aL "$game"/Mods/{CalibrationFixer,Quartz} "$root/Mods/"
