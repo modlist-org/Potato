@@ -22,7 +22,11 @@ internal static class GpuPrograms
     private static Shader[] Open(string source, Func<Shader, bool> draws, string[] names)
     {
         var api = SystemInfo.graphicsDeviceType;
-        if (source == null || QualitySettings.activeColorSpace != ColorSpace.Gamma || Application.unityVersion != "6000.3.25f1") return null;
+        if (source == null || QualitySettings.activeColorSpace != ColorSpace.Gamma || Application.unityVersion != "6000.3.25f1")
+        {
+            Main.Warn($"{names[0]}: using stock shaders. Unsupported configuration: {api}, {QualitySettings.activeColorSpace}, Unity {Application.unityVersion}.");
+            return null;
+        }
         try
         {
             var bundle = AssetBundle.LoadFromMemory(Convert.FromBase64String(source));
@@ -32,8 +36,13 @@ internal static class GpuPrograms
             finally { bundle.Unload(false); }
             if (!shaders.All(s => s && s.isSupported)) throw new InvalidOperationException($"not supported on {api}");
             // Unity reports a driver's compile or binding failure only when the shader draws.
-            if (shaders.All(draws)) return shaders;
-            Main.Warn($"{names[0]} failed its {api} self-test. Using the stock shaders.");
+            for (int i = 0; i < shaders.Length; i++)
+                if (!draws(shaders[i]))
+                {
+                    Main.Warn($"{names[i]} failed its {api} self-test. Using the stock shaders.");
+                    return null;
+                }
+            return shaders;
         }
         catch (Exception ex) { Main.Warn($"Using the stock shaders instead of {names[0]}: {ex.Message}"); }
         return null;

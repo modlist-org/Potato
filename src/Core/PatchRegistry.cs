@@ -54,7 +54,7 @@ public sealed partial class PatchRegistry
                 catch (Exception ex)
                 {
                     failures[module] = ex.GetBaseException().Message;
-                    Main.Error($"{module.Id}: {ex}");
+                    ctx.Entry?.Logger?.Error($"{module.Id}: {ex}");
                     UnpatchAll();
                     retry = true;
                     break;

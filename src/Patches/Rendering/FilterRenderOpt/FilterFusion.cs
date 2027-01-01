@@ -189,7 +189,8 @@ internal static class FilterFusion
         joins = FilterFusionTest.Joins(join, runs, originals, movie, out bool exact);
         still = exact ? movie : -1;
         Ready = joins.Count != 0;
-        if (joins.Count != runs.Count / 3 || !exact) Main.Warn($"Only exact filter passes enabled on {SystemInfo.graphicsDeviceType}.");
+        if (joins.Count != runs.Count / 3 || !exact)
+            Main.Warn($"Filter fusion on {SystemInfo.graphicsDeviceType}: {runs.Count / 3 - joins.Count} combinations failed the pixel test and stay separate. Still blur: {(exact ? "optimized" : "stock")}.");
         Main.Log($"Filter fusion self-test: {joins.Count} of {runs.Count / 3} runs exact, still blur {(exact ? "exact" : "off")}, {clock.ElapsedMilliseconds} ms");
     }
 

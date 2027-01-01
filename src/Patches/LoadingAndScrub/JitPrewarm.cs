@@ -34,7 +34,10 @@ internal static class JitPrewarm
                 if (!work.MoveNext()) { done = true; break; }
                 // RuntimeHelpers.PrepareMethod is empty in this Mono.
                 try { work.Current.MethodHandle.GetFunctionPointer(); count++; }
-                catch { failed++; }
+                catch (Exception ex)
+                {
+                    if (++failed == 1) Main.Warn($"Code prewarm: compiling on demand from {work.Current.DeclaringType}.{work.Current.Name}: {ex.Message}");
+                }
                 ms = (Stopwatch.GetTimestamp() - start) * 1000d / Stopwatch.Frequency;
             }
         }

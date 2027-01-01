@@ -293,9 +293,7 @@ public static partial class PlayerCheck
         Log($"vertex storage slots {SystemInfo.maxComputeBufferInputsVertex}, API {SystemInfo.graphicsDeviceVersion}");
         Check(SystemInfo.maxComputeBufferInputsVertex > 0, "no vertex storage buffers");
         Check(Marshal.SizeOf<FloorInstance>() == 144, "record size");
-        var bundle = AssetBundle.LoadFromMemory(Convert.FromBase64String(FloorInstanceProgram.Bundle));
-        var shader = bundle.LoadAsset<Shader>("floorinstance");
-        bundle.Unload(false);
+        var shader = GpuPrograms.Load(FloorInstanceProgram.Bundle, GpuPrograms.FloorDraws, "floorinstance")?[0];
         Check(shader && shader.isSupported, "instance shader");
         var material = new Material(shader);
         Texture2D Solid(Color32 c)

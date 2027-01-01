@@ -63,6 +63,7 @@ public static partial class PlayerCheck
     {
         root = Environment.GetEnvironmentVariable("POTATO_PLAYER");
         if (string.IsNullOrEmpty(root) || !root.StartsWith("/tmp/") || Path.GetFullPath(".") != root) return false;
+        AudioListener.volume = 0;
         mod.OnUpdate = Update;
         Application.logMessageReceived += (message, stack, type) =>
         {
@@ -110,11 +111,30 @@ public static partial class PlayerCheck
             }
             if (Probe43 == "anim45") { starting = true; Anim45(mod); return; }
             string path = root + "/chart/small.adofai";
+            if (Probe43 == "checkpoint")
+            {
+                if (File.Exists(root + "/chart/main.adofai")) path = root + "/chart/main.adofai";
+                else File.WriteAllText(path, small.Replace("[0,90,0,90]", "[" + string.Join(",", new int[120]) + "]")
+                    .Replace("\"floor\":1,\"eventType\":\"Twirl\"", "\"floor\":24,\"eventType\":\"Checkpoint\",\"tileOffset\":-1")
+                    .Replace("\"bpm\":120", "\"artist\":\"Fixture\",\"song\":\"Test\",\"author\":\"Test\",\"bpm\":480,\"offset\":0,\"pitch\":100,\"volume\":100,\"countdownTicks\":4"));
+                new Harmony("tests.checkpoint").Patch(AccessTools.Method(typeof(scrPlayerManager), "AnyValidInputWasTriggered"),
+                    postfix: new HarmonyMethod(typeof(PlayerCheck), nameof(Start43)));
+                starting = true;
+                ADOBase.controller.LoadCustomLevel(path);
+                return;
+            }
             File.WriteAllText(path, Probe43 == "editor" ? small.Replace("\"bpm\":120",
                 "\"artist\":\"Fixture\",\"song\":\"Test\",\"author\":\"Test\",\"bpm\":120,\"offset\":0,\"pitch\":100,\"volume\":100,\"countdownTicks\":4") : small);
             if (Probe43 != "editor") Check(Potato.Main.Settings.VirtualTileMode == VirtualTileMode.On, "default or migrated VT setting");
             starting = true;
             ADOBase.controller.LoadCustomLevel(path);
+            return;
+        }
+        if (name == "scnGame" && Probe43 == "checkpoint")
+        {
+            if (!ADOBase.customLevel || ADOBase.customLevel.isLoading) return;
+            mod.OnUpdate = null;
+            ADOBase.controller.StartCoroutine(Checkpoint());
             return;
         }
         if (name == "scnGame" && !additive && (VirtualTileRuntime.Ready ||
@@ -137,6 +157,26 @@ public static partial class PlayerCheck
             "floorgpu45" or "decogpu45" or "nexttile45" => Gpu45(editor),
             _ => Editor43(editor)
         });
+    }
+
+    static IEnumerator Checkpoint()
+    {
+        var c = ADOBase.controller;
+        ready43 = RDC.auto = true;
+        int expected = int.Parse(Environment.GetEnvironmentVariable("ExpectedCheckpoint") ?? "23");
+        float deadline = Time.realtimeSinceStartup + 90;
+        while (c.currentSeqID < expected + 7 && Time.realtimeSinceStartup < deadline) yield return null;
+        Log($"checkpoint at {c.currentSeqID}: {GCS.checkpointNum}, {c.currentState}, auto {RDC.auto}, virtual {VirtualTileRuntime.Ready}");
+        Check(c.currentSeqID >= expected + 7 && GCS.checkpointNum == expected, $"expected checkpoint {expected}");
+        RDC.auto = false;
+        deadline = Time.realtimeSinceStartup + 15;
+        while (c.currentState is not (States.Fail or States.Fail2) && Time.realtimeSinceStartup < deadline) yield return null;
+        Check(c.currentState is States.Fail or States.Fail2, "expected missed tile");
+        while (c.currentState != States.PlayerControl && Time.realtimeSinceStartup < deadline) yield return null;
+        Check(GCS.checkpointNum == expected && c.currFloor.seqID == expected && c.currentState == States.PlayerControl,
+            $"retry at {c.currFloor.seqID}, {c.currentState}, saved {GCS.checkpointNum}");
+        Log("PASS checkpoint and retry");
+        Application.Quit();
     }
 
     static IEnumerator BlankEditor(scnEditor editor)

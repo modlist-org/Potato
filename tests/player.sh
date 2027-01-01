@@ -7,7 +7,7 @@ api=${POTATO_API:-glcore}
 case $api in glcore|vulkan) ;; *) exit 2 ;; esac
 case ${POTATO_PROBE:-} in
     frames|pixels|editor|continuous|textures) : "${ArcheChart:?Set ArcheChart to Arche FULL}" ;;
-    blank|fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45|'') ;;
+    blank|fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45|checkpoint|'') ;;
     *) exit 2 ;;
 esac
 if [[ ${POTATO_PROBE:-} = pixels ]]; then
@@ -18,7 +18,11 @@ fi
 root=$(mktemp -d /tmp/potato-player.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{home,chart,Mods/{Potato,Verify}}
-if [[ ${POTATO_PROBE:-} != blank && ${POTATO_PROBE:-} != decogpu45 ]]; then
+if [[ ${POTATO_PROBE:-} = checkpoint && -n ${CheckpointChart:-} ]]; then
+    : "${ExpectedCheckpoint:?Set ExpectedCheckpoint to the first respawn tile}"
+    cp -aL "$CheckpointChart/." "$root/chart/"
+    test -f "$root/chart/main.adofai"
+elif [[ ${POTATO_PROBE:-} != blank && ${POTATO_PROBE:-} != decogpu45 ]]; then
     chart=${SeedbeanChart:?Set SeedbeanChart to the original Seedbean chart}
     sha256sum "$chart" > "$root/source.sha"
     if [[ -z ${POTATO_PROBE:-} || $POTATO_PROBE = seedcamera ]]; then cp "$chart" "$root/chart/level.adofai"; fi
@@ -36,7 +40,7 @@ else
     mode=${PotatoVT:-On}
     [[ $mode = On || $mode = Off ]]
     echo "<PotatoSettings><VirtualTileMode>$mode</VirtualTileMode></PotatoSettings>" > "$root/Mods/Potato/Settings.xml"
-    if [[ ! $POTATO_PROBE =~ ^(blank|fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45)$ ]]; then
+    if [[ ! $POTATO_PROBE =~ ^(blank|fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45|checkpoint)$ ]]; then
         sha256sum "$ArcheChart" >> "$root/source.sha"
         cp -aL "$(dirname "$ArcheChart")" "$root/arche"
     fi

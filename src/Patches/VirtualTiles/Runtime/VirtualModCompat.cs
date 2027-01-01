@@ -189,7 +189,7 @@ internal static class QuartzHooks
             {
                 known = false;
                 if (reported.Add(patch.PatchMethod))
-                    Main.Log($"Unrecognised {kind} on {target.DeclaringType.Name}.{target.Name}: {patch.PatchMethod.DeclaringType}.{patch.PatchMethod.Name} ({patch.owner})");
+                    Main.Warn($"Hits stay native. Unrecognised {kind} on {target.DeclaringType.Name}.{target.Name}: {patch.PatchMethod.DeclaringType}.{patch.PatchMethod.Name} ({patch.owner})");
             }
             seen |= id;
         }
@@ -231,7 +231,7 @@ internal static class QuartzHooks
                 MethodBase method = name == ".cctor" ? owner.TypeInitializer : AccessTools.DeclaredMethod(owner, name);
                 uint actual = LoadingIL.BodyHash(method);
                 if (actual == hash) continue;
-                Main.Log($"Quartz {type}.{name} changed (0x{actual:X8}). Its hits stay native.");
+                Main.Warn($"Quartz {type}.{name} changed (0x{actual:X8}). Its hits stay native.");
                 return false;
             }
             Bind();

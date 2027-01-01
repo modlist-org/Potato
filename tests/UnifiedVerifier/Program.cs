@@ -178,6 +178,10 @@ static partial class Program
         }, "patches");
         RunSuite("patches-off", () =>
         {
+            for (int i = 0; i < 33; i++) Potato.Main.Warn($"probe {i}\nstack");
+            Potato.Main.Warn("probe 32");
+            Require(Potato.Main.WarningSnapshot().SequenceEqual(Enumerable.Range(1, 32).Select(i => $"probe {i}")),
+                "Fallback history must be bounded, unique and omit stack traces");
             settings.VirtualTileMode = VirtualTileMode.Off;
             Apply(ctx, false);
             Require(registry.Applied.SequenceEqual(registry.Modules.Take(20)) && registry.Failures.Count == 0 &&

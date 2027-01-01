@@ -49,7 +49,16 @@ internal static unsafe class NativeCodec
             {
                 if (Folder == null) return;
                 var library = Open(RuntimeInformation.ProcessArchitecture);
-                if (library == IntPtr.Zero || Call<NumberCall>(library, "potato_version") is not { } version || version() != Version) return;
+                if (library == IntPtr.Zero)
+                {
+                    Main.Record("PotatoNative could not load. Using built-in image decoders and compression.");
+                    return;
+                }
+                if (Call<NumberCall>(library, "potato_version") is not { } version || version() != Version)
+                {
+                    Main.Record($"PotatoNative requires API {Version}. Using built-in image decoders and compression.");
+                    return;
+                }
                 Png = Call<PngCall>(library, "potato_png");
                 Jpeg = Call<JpegCall>(library, "potato_jpeg");
                 Blocks = Call<BlockCall>(library, "potato_blocks");
@@ -57,8 +66,9 @@ internal static unsafe class NativeCodec
                 Uploaded = find(library, "potato_uploaded");
                 Group = Call<GroupCall>(library, "potato_group");
                 Ready = Png != null && Jpeg != null && Blocks != null && Taken != null && Uploaded != IntPtr.Zero;
+                if (!Ready) Main.Record("PotatoNative is missing image functions. Using built-in image decoders and compression.");
             }
-            catch (Exception) { }
+            catch (Exception ex) { Main.Record($"PotatoNative: using built-in image decoders and compression. {ex.Message}"); }
         }
 
         private static Func<IntPtr, string, IntPtr> find;

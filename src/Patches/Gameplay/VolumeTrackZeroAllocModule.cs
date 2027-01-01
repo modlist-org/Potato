@@ -21,7 +21,7 @@ public sealed class VolumeTrackZeroAllocModule : IPotatoModule
         var c = new List<CodeInstruction>(instructions);
         List<CodeInstruction> Skip()
         {
-            Main.Log("Volume tracks: no matching stock allocation in scrFloor.Update; leaving IL unchanged.");
+            Main.Warn("Volume tracks: no matching stock allocation in scrFloor.Update; leaving IL unchanged.");
             return c;
         }
 

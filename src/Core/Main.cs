@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
 using UnityModManagerNet;
@@ -14,7 +15,9 @@ public static class Main
     private static ModEntry mod;
     private static bool active;
     private static bool pendingChanges;
-    private static bool showLossy, showExperimental;
+    private static bool showLossy, showExperimental, showWarnings = true;
+    private static readonly List<string> warnings = new();
+    private static string[] visibleWarnings = Array.Empty<string>();
     private static bool checkOwners;
     private static float nextRefresh;
     private static string timing;
@@ -182,6 +185,18 @@ public static class Main
         }
         GUILayout.EndHorizontal();
 
+        foreach (var failure in registry.Failures)
+            GUILayout.Label($"Disabled {failure.Key.Id}: {failure.Value}");
+        // Keep the same controls between Unity's layout and repaint, even if a worker reports a fallback.
+        if (Event.current.type == EventType.Layout) visibleWarnings = WarningSnapshot();
+        if (visibleWarnings.Length > 0)
+        {
+            if (GUILayout.Button($"Fallbacks & warnings this session ({visibleWarnings.Length}) {(showWarnings ? "▾" : "▸")}"))
+                showWarnings = !showWarnings;
+            if (showWarnings)
+                for (int i = visibleWarnings.Length - 1; i >= 0; i--) GUILayout.Label("• " + visibleWarnings[i]);
+        }
+
         var s = Settings;
         if (Toggle("Loading & Editor Optimization", out bool on, stackalloc[] { s.VfxScrubCompaction, s.MultiPlanetSeekIndex,
             s.DecorationBuildQuadFix, s.PrepVfxAndEventsFast, s.FastJsonAndDecode, s.EditorSnapshotAndBatch,
@@ -309,6 +324,33 @@ public static class Main
     }
 
     public static void Log(string message) => mod?.Logger?.Log(message);
-    public static void Warn(string message) => mod?.Logger?.Warning(message);
-    public static void Error(string message) => mod?.Logger?.Error(message);
+    internal static string[] WarningSnapshot()
+    {
+        lock (warnings) return warnings.ToArray();
+    }
+
+    internal static void Record(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        int end = message.IndexOfAny(new[] { '\r', '\n' });
+        if (end >= 0) message = message.Substring(0, end);
+        lock (warnings)
+        {
+            if (warnings.Contains(message)) return;
+            if (warnings.Count == 32) warnings.RemoveAt(0);
+            warnings.Add(message);
+        }
+    }
+
+    public static void Warn(string message)
+    {
+        Record(message);
+        mod?.Logger?.Warning(message);
+    }
+
+    public static void Error(string message)
+    {
+        Record(message);
+        mod?.Logger?.Error(message);
+    }
 }
