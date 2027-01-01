@@ -91,6 +91,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
     private static bool inScrub;
     private static scrConductor scrubConductor;
     private static double scrubTargetTime = double.NaN;
+    private static double scrubDspTime;
 
     public void OnResetCaches()
     {
@@ -167,7 +168,9 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
             transpiler: Patch(nameof(Schedule)), postfix: Patch(nameof(Publish)));
         harmony.Patch(AccessTools.DeclaredMethod(conductor, "Update"),
             transpiler: Patch(nameof(HitNames)), postfix: Patch(nameof(Drain)));
-        Prefix(conductor, "ScrubMusicToTime", nameof(ScrubMusic));
+        // Let countdown mods adjust the audio seek before we replace the stock call.
+        harmony.Patch(AccessTools.DeclaredMethod(conductor, "ScrubMusicToTime"),
+            prefix: new HarmonyMethod(typeof(AudioAndHitsoundOptModule), nameof(ScrubMusic)) { priority = Priority.Last });
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrController), "Scrub", new[] { typeof(int), typeof(bool) }),
             prefix: Patch(nameof(BeginScrub)), finalizer: Patch(nameof(EndScrubAudio)));
         Prefix(typeof(AudioManager), "StopAllSounds", nameof(StopSounds));
@@ -642,6 +645,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
             if (__instance.song) __instance.song.Stop();
             scrubConductor = __instance;
             scrubTargetTime = newTime;
+            scrubDspTime = __instance.dspTime;
             float pitch = __instance.song && __instance.song.pitch > 0f ? __instance.song.pitch : 1f;
             __instance.dspTimeSong = __instance.dspTime - newTime / pitch - __instance.addoffset / pitch + 0.10000000149011612;
         }
@@ -658,7 +662,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
         double target = scrubTargetTime;
         scrubConductor = null;
         scrubTargetTime = double.NaN;
-        ScheduleScrubbedSong(__instance, target);
+        ScheduleScrubbedSong(__instance, target, scrubDspTime);
     }
 
     private static Exception EndScrubAudio(bool __state, Exception __exception)
@@ -670,12 +674,12 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
         double target = scrubTargetTime;
         scrubConductor = null;
         scrubTargetTime = double.NaN;
-        if (__exception == null && c && !double.IsNaN(target)) ScheduleScrubbedSong(c, target);
+        if (__exception == null && c && !double.IsNaN(target)) ScheduleScrubbedSong(c, target, scrubDspTime);
         return __exception;
     }
 
     // Stop -> seek -> PlayScheduled after ScrubToTime and AudioListener unpause avoids FMOD SetScheduledStartTime drops and out-of-range seeks.
-    private static void ScheduleScrubbedSong(scrConductor c, double newTime)
+    private static void ScheduleScrubbedSong(scrConductor c, double newTime, double? deferredFrom = null)
     {
         const double lead = 0.10000000149011612;
         double now = AudioSettings.dspTime;
@@ -704,7 +708,9 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
                 }
             }
         }
-        c.dspTimeSong = now - newTime / pitch - c.addoffset / pitch + lead;
+        // Quartz restores the chart clock in its postfix. Move only the DSP origin after unpausing.
+        c.dspTimeSong = deferredFrom.HasValue ? c.dspTimeSong + (now - deferredFrom.Value)
+            : now - newTime / pitch - c.addoffset / pitch + lead;
     }
     private static void Drain(scrConductor __instance)
     {

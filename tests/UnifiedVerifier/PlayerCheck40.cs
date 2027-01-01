@@ -162,6 +162,32 @@ public static partial class PlayerCheck
             if (Math.Abs(sample) > .00001f) { Interlocked.Increment(ref audible); break; }
     }
 
+    // Model Quartz stretching the countdown while leaving the song on its original timeline.
+    static double scrubPosition;
+    static void ShiftSeek(ref double newTime)
+    {
+        scrubPosition = newTime;
+        newTime -= .726;
+    }
+    static void RestoreClock(scrConductor __instance) => __instance.dspTimeSong -= .726 / __instance.song.pitch;
+
+    static void CheckDeferredScrub(int start)
+    {
+        var observer = new Harmony("tests.scrub");
+        scrubPosition = double.NaN;
+        observer.Patch(AccessTools.Method(typeof(scrConductor), "ScrubMusicToTime"),
+            prefix: new HarmonyMethod(typeof(PlayerCheck), nameof(ShiftSeek)),
+            postfix: new HarmonyMethod(typeof(PlayerCheck), nameof(RestoreClock)));
+        try
+        {
+            ADOBase.controller.Scrub(start, true);
+            var c = ADOBase.conductor;
+            double position = (c.dspTime + .1 - c.dspTimeSong) * c.song.pitch - c.addoffset;
+            Check(Math.Abs(position - scrubPosition) < .00001, "deferred seek lost countdown correction");
+        }
+        finally { observer.UnpatchAll(observer.Id); }
+    }
+
     static IEnumerator AudioCheck(int start, scnEditor editor, EditorSession session)
     {
         var c = ADOBase.conductor;

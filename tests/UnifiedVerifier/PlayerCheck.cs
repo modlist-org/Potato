@@ -408,7 +408,7 @@ public static partial class PlayerCheck
             {
                 Check(!editor.floorButtonCanvas.gameObject.activeInHierarchy && PlayerSprites() == 2, "play controls / players");
                 yield return AudioCheck(start, editor, session);
-                ADOBase.controller.Scrub(start + 2, true);
+                CheckDeferredScrub(start + 2);
                 Log("retrying after scrub");
                 yield return ADOBase.controller.ResetCustomLevel(true);
                 Check(session.Stage == EditorStage.Playing && !editor.inStrictlyEditingMode && pool.Slots[GCS.checkpointNum], "retry");
