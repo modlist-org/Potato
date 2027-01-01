@@ -144,6 +144,7 @@ static partial class Program
             chosen.Upgrade();
             Require(!old.FastMovieBlur && chosen.FastMovieBlur, "Old default of FastMovieBlur");
             defaultCount = Verify(ctx);
+            if (Environment.GetEnvironmentVariable("RendererFixture") is string renderer) CheckRenderer(renderer);
             CheckEditorRelease();
         }, "patches");
         RunSuite("patches-allon", () =>
@@ -1014,6 +1015,26 @@ static partial class Program
     static void EncodeName(LevelEvent __instance, Dictionary<string,object> __result)
     {
         if (__instance.eventType == CustomType) __result["eventType"] = "KeyLimiter";
+    }
+
+    static void CheckRenderer(string path)
+    {
+        var assembly = Assembly.LoadFrom(path);
+        var h = new Harmony("tests.renderer");
+        var move = AccessTools.DeclaredMethod(typeof(scrPlanet), "MoveToNextFloor");
+        var text = AccessTools.DeclaredMethod(typeof(scrHitTextManager), "ShowHitText");
+        try
+        {
+            h.Patch(text, prefix: new HarmonyMethod(assembly.GetType("ADOFAIRenderer.Patch.Game.scrHitTextManagerPatch"), "Prefix"));
+            h.Patch(move, postfix: new HarmonyMethod(assembly.GetType("ADOFAIRenderer.Patch.Game.FreeroamMacroPatch+PlanetMoveToNextFloorPatch"), "Postfix"));
+            VirtualModCompat.RefreshHooks();
+            Require(!VirtualModCompat.Unknown && !VirtualModCompat.UnknownHit && !QuartzHooks.Watching, "Renderer blocked bursts");
+            h.Patch(move, postfix: new HarmonyMethod(typeof(Program), nameof(Observer)));
+            VirtualModCompat.RefreshHooks();
+            Require(VirtualModCompat.Unknown && VirtualModCompat.UnknownHit, "Renderer masked another hook");
+            Console.WriteLine("Renderer hit text, FreeRoam and unknown hook fallback PASS");
+        }
+        finally { h.UnpatchAll(h.Id); VirtualModCompat.RefreshHooks(); }
     }
 
     static void Coexist(PotatoContext ctx, bool before)

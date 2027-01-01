@@ -164,7 +164,7 @@ internal static class QuartzHooks
 
     internal static void Begin() => installed = 0;
 
-    // True when every foreign hook on the method is an audited Quartz hook.
+    // True when every foreign hook can be skipped or replayed during a burst.
     internal static bool Known(MethodBase target)
     {
         var info = target == null ? null : Harmony.GetPatchInfo(target);
@@ -183,6 +183,7 @@ internal static class QuartzHooks
         foreach (var patch in patches)
         {
             if (patch.owner == PatchRegistry.HarmonyId) continue;
+            if (RendererHook(target, kind, patch.PatchMethod)) continue;
             var id = Identify(target, kind, patch.PatchMethod);
             // The same hook installed twice runs twice per hit. A replay would count it once.
             if (id == 0 || (seen & id) != 0)
@@ -195,6 +196,23 @@ internal static class QuartzHooks
         }
         installed |= seen;
         return known;
+    }
+
+    private static bool RendererHook(MethodBase target, string kind, MethodInfo hook)
+    {
+        if (hook?.DeclaringType == null || hook.Name != kind || hook.Module.Assembly.GetName().Name != "ADOFAIRenderer") return false;
+        // The prefix only gates visible labels. The final native hit still goes through it.
+        if (target.DeclaringType == typeof(scrHitTextManager) && target.Name == "ShowHitText" && kind == "Prefix")
+            return hook.DeclaringType.FullName == "ADOFAIRenderer.Patch.Game.scrHitTextManagerPatch" && Hash(hook) == 0xCEABF53A;
+
+        // Both burst paths stop before FreeRoam. Verify the callback too: the postfix only forwards to it.
+        if (target.DeclaringType != typeof(scrPlanet) || target.Name != "MoveToNextFloor" || kind != "Postfix" ||
+            hook.DeclaringType.FullName != "ADOFAIRenderer.Patch.Game.FreeroamMacroPatch+PlanetMoveToNextFloorPatch" ||
+            Hash(hook) != 0x6092B47B) return false;
+        var player = hook.Module.GetType("ADOFAIRenderer.Core.Freeroam.FreeroamMacroPlayer");
+        var moved = player?.GetMethod("OnPlanetMovedToFloor", BindingFlags.Public | BindingFlags.Static,
+            null, new[] { typeof(scrPlanet), typeof(scrFloor) }, null);
+        return moved != null && Hash(moved) == 0x9C7D6E46;
     }
 
     private static Hook Identify(MethodBase target, string kind, MethodInfo hook)
