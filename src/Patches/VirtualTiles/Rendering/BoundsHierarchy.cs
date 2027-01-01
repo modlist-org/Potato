@@ -666,6 +666,8 @@ internal sealed class BoundsHierarchy
         time = songTime;
         queued = probeCount = replay = priorityCount = priorityCursor = NodesVisited = Samples = 0;
         first = end = left = right = 0;
+        sparse = false;
+        leafWord = -1;
         LodEngaged = false;
         Array.Clear(mandatory, 0, mandatory.Length);
         if (nodes.Length == 0) return;
@@ -718,6 +720,26 @@ internal sealed class BoundsHierarchy
         return ref mandatory[slot];
     }
 
+    private uint[] wanted = Array.Empty<uint>();
+    private bool sparse;
+    private int leafWord = -1, leafFirst;
+    internal int Probed => probeCount;
+
+    // One bit for each floor of the probed leaves. The caller fills it, and Next then leaves out the floors without one.
+    internal uint[] Want()
+    {
+        if (wanted.Length < probeCount * (LeafSize / 32)) wanted = new uint[probed.Length * (LeafSize / 32)];
+        sparse = true;
+        return wanted;
+    }
+
+    private bool Wanted(int leaf)
+    {
+        uint any = 0;
+        for (int i = leaf * (LeafSize / 32), end = i + LeafSize / 32; i < end; i++) any |= wanted[i];
+        return any != 0;
+    }
+
     internal bool Next(out int id, out bool priority)
     {
         priority = priorityCursor < priorityCount;
@@ -732,11 +754,19 @@ internal sealed class BoundsHierarchy
             while (left > first || right < end)
             {
                 id = left > first && (right >= end || focus - (left - 1) <= right - focus) ? --left : right++;
+                if (leafWord >= 0 && (wanted[leafWord + (id - leafFirst >> 5)] >> (id - leafFirst & 31) & 1) == 0) continue;
                 if (priorityCount > 0 && Find(id) != 0) continue;
                 Samples++;
                 return true;
             }
-            if (replay < probeCount) (first, end) = probed[replay++];
+            leafWord = -1;
+            if (replay < probeCount)
+            {
+                if (sparse && !Wanted(replay)) { replay++; continue; }
+                if (sparse) leafWord = replay * (LeafSize / 32);
+                (first, end) = probed[replay++];
+                leafFirst = first;
+            }
             else if (NextLeaf(out int start, out int stop)) { first = start; end = stop; }
             else break;
             left = right = Math.Max(first, Math.Min(end, focus));

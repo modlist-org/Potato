@@ -176,6 +176,12 @@ internal sealed partial class VirtualFixture
         int Rank(int id, int depth) => store.Rank(id, DecoStore.Slot(depth));
         Check(0 < Rank(0, 5) && Rank(0, 5) < Rank(1, 5) && Rank(1, 5) < Rank(0, 6) && Rank(0, 6) < Rank(1, 6), "Slot ranks follow the depths");
         Check(Rank(0, 1) == store.Ranks[0] && Rank(1, 1) == store.Ranks[1] && Rank(2, 1) == 0, "Slot ranks of the first depth");
+        // A kept plan holds the order of equal depths too.
+        var plan = typeof(DecoStore).GetNestedType("Plan", System.Reflection.BindingFlags.NonPublic);
+        var made = plan.GetMethod("Create", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(null, new object[] { store, new bool[store.Count], null, false, null });
+        var kept = (int[])plan.GetField("ties", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(made);
+        Check(kept != null && kept.SequenceEqual(Classify(d, false).Store.Ties), "Order of equal depths in a plan");
     }
 
     // Stock orders the images of one depth by their material IDs. Batch runs and native images keep that order through render queues.

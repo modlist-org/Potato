@@ -25,6 +25,7 @@ internal sealed partial class EditorSession : IEditorSession, IDisposable
     private static Action<scnEditor> EditorMethod(string name) =>
         AccessTools.MethodDelegate<Action<scnEditor>>(AccessTools.DeclaredMethod(typeof(scnEditor), name));
 
+    internal static bool Opening => waiting != null || opening != null || collecting;
     internal static bool Busy => waiting != null || opening != null || Current != null || download != null;
     internal bool CanDraw => Stage is EditorStage.Editing or EditorStage.Opening || Stage == EditorStage.Saving && !recoverySave;
     public long Epoch { get; } = ++epoch;

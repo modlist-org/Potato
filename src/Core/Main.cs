@@ -271,6 +271,8 @@ public static class Main
             s.CompressTextures = GUILayout.Toggle(s.CompressTextures, "Compress chart images (BC7) — A quarter of the video memory, much higher FPS in charts with many images. Colours may differ slightly. Applies when a level is opened.");
             GUI.enabled = enabled && s.FilterPropertyIds;
             s.FastMovieBlur = GUILayout.Toggle(s.FastMovieBlur, "Faster Movie blur — Fewer texture reads. Colours may differ slightly.");
+            GUI.enabled = enabled && s.VirtualTileMode == VirtualTileMode.On;
+            s.DrawFilledParts = GUILayout.Toggle(s.DrawFilledParts, "Draw only the filled parts of large images — Higher FPS where a chart lays many outlines on top of each other. Colours may differ slightly. Applies when a level is opened.");
             GUI.enabled = enabled && s.FilterReflectionAndBlitFix;
             GUILayout.BeginHorizontal();
             GUILayout.Label("Filter Resolution — Below 100%, glow and tilt filters get blurrier.");

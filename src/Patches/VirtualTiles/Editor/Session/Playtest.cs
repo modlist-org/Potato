@@ -458,15 +458,19 @@ internal sealed partial class EditorSession
     // Run holds it for one step at a time, because a coroutine that the scene stops never cleans up.
     private static bool HoldCollections()
     {
+        GcPace.End();
         if (!Main.Settings.GcAndResourceSweepOpt || GcStutterManagerModule.HasConflict || !GarbageCollector.isIncremental || GarbageCollector.GCMode != GarbageCollector.Mode.Enabled ||
             GC.GetTotalMemory(false) > (long)SystemInfo.systemMemorySize << 18) return false;
         GarbageCollector.GCMode = GarbageCollector.Mode.Disabled;
         return true;
     }
 
+    // Between two steps of a start, and until play begins, no cycle may start either.
     private static void ReleaseCollections()
     {
-        if (GarbageCollector.GCMode == GarbageCollector.Mode.Disabled) GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
+        if (GarbageCollector.GCMode != GarbageCollector.Mode.Disabled) return;
+        if (Current is { Stage: EditorStage.StartingPlay or EditorStage.Playing }) GcPace.Hold();
+        else GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
     }
 
     private void Enter(bool retry, EditorClock clock)

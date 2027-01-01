@@ -66,6 +66,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool FastMotionBlur = true;
     // Approximate two-direction Movie blur for advanced filter events.
     public bool FastMovieBlur;
+    // Lossy: an image that is mostly empty is drawn in blocks. Pixels at their edges can change by up to 2 of 255.
+    public bool DrawFilledParts;
     public bool ExtraFilterLifetimeFix = true;
     // 1 = native. 0.75 and 0.5 reduce quality on camera Glow/Tilt intermediates.
     public float FilterResolutionScale = 1.0f;

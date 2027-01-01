@@ -314,6 +314,22 @@ internal sealed class FloorInstances : IDisposable
         return true;
     }
 
+    // A track that changes its pages quickly needs more of them. Growing in a frame of play copies all records and makes
+    // every buffer again, which takes some milliseconds in each of the next frames.
+    internal void Reserve()
+    {
+        while (Grow()) { }
+        for (int i = 0; i < ring.Length; i++)
+        {
+            if (ring[i] is { } buffer && buffer.IsValid() && buffer.count == Records.Length) continue;
+            ring[i]?.Dispose();
+            ring[i] = null;
+            changed = true;
+            ring[i] = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Records.Length, Stride);
+            ring[i].SetData(Records);
+        }
+    }
+
     // Finds the resident page or assigns the least recently used one. A page of this pass is never evicted,
     // and one of the previous frame only when the working set cannot grow.
     internal FloorPage Find(int first, int end, int count, int frame, Action<FloorPage> evict)

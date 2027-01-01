@@ -202,6 +202,7 @@ internal sealed partial class EditorSession
 
     // Opening a large chart mostly allocates objects that stay. Collecting while they pile up only rescans them.
     private static long collectAt;
+    private static bool collecting;
 
     private static void DeferCollections()
     {
@@ -209,6 +210,7 @@ internal sealed partial class EditorSession
         collectAt = GC.GetTotalMemory(false) + Math.Clamp((long)SystemInfo.systemMemorySize << 17, 256L << 20, 3072L << 20);
         GarbageCollector.GCMode = GarbageCollector.Mode.Disabled;
         Application.onBeforeRender += Collect;
+        collecting = true;
     }
 
     // Leaving the scene ends the opening coroutine without its cleanup, so this cannot be part of it.
@@ -227,6 +229,7 @@ internal sealed partial class EditorSession
             }
         }
         Application.onBeforeRender -= Collect;
+        collecting = false;
         GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
         // Allocating during a sliced collection would make it finish in one go.
         if (!busy) Current?.PrepareAhead();

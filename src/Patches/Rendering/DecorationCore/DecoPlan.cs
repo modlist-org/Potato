@@ -76,6 +76,8 @@ internal sealed partial class DecoStore
                 var store = new DecoStore(ids.Count) { manager = manager };
                 for (int id = 0; id < ids.Count; id++) store.Add(id, events[id]);
                 var eligible = store.Classify(floors, false, interleave, kit);
+                // Read here, because another thread may not read the game's events.
+                _ = store.Ties;
                 // From here on the rows only stand for the game's events.
                 store.sources.Clear();
                 for (int id = 0; id < ids.Count; id++) store.sources.TryAdd(store.states[id].Source = live[ids[id]], id);
@@ -145,7 +147,7 @@ internal sealed partial class DecoStore
         private Reject[] reasons;
         private int[] cause, members, barriers;
         private bool[] eligible, idle, layered, blending;
-        private int[] ranks;
+        private int[] ranks, ties;
         private Guest[] guests;
         // Nothing writes to these after Classify, except that Resolve adds the expressions it meets.
         private Dictionary<long, int> memberRanks;
@@ -181,7 +183,7 @@ internal sealed partial class DecoStore
                 inputs = inputs, kit = kit, stamps = stamps, order = new LevelEvent[count], rows = new Row[count], members = new int[count],
                 reasons = (Reject[])store.Reasons.Clone(), cause = (int[])store.Cause.Clone(),
                 eligible = (bool[])eligible.Clone(), idle = store.idle, layered = store.layered, blending = store.blending,
-                ranks = store.Ranks, guests = store.guests, memberRanks = store.memberRanks, slots = store.Slots,
+                ranks = store.Ranks, ties = store.Ties, guests = store.guests, memberRanks = store.memberRanks, slots = store.Slots,
                 resolved = store.resolved, tags = store.tags, sources = store.sources
             };
             var index = new Dictionary<Group, int>();
@@ -239,7 +241,7 @@ internal sealed partial class DecoStore
             }
             store.Reasons = (Reject[])reasons.Clone();
             store.Cause = (int[])cause.Clone();
-            (store.idle, store.layered, store.blending) = (idle, layered, blending);
+            (store.idle, store.layered, store.blending, store.ties) = (idle, layered, blending, ties);
             (store.Ranks, store.guests, store.memberRanks, store.Slots) = (ranks, guests, memberRanks, slots);
             (store.resolved, store.tags, store.sources) = (resolved, tags, sources);
             var made = new Group[barriers.Length];

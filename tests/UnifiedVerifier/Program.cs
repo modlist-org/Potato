@@ -137,7 +137,7 @@ static partial class Program
         RunSuite("patches-defaults", () =>
         {
             Console.WriteLine("Defaults / On");
-            Require(!settings.FastMovieBlur && settings.CompressTextures, "Lossy defaults");
+            Require(!settings.FastMovieBlur && !settings.DrawFilledParts && settings.CompressTextures, "Lossy defaults");
             var old = new PotatoSettings { FastMovieBlur = true };
             old.Upgrade();
             var chosen = new PotatoSettings { FastMovieBlur = true, Revision = 1 };
@@ -149,7 +149,7 @@ static partial class Program
         }, "patches");
         RunSuite("patches-allon", () =>
         {
-            settings.FastMovieBlur = settings.TraceCameraPasses =
+            settings.FastMovieBlur = settings.DrawFilledParts = settings.TraceCameraPasses =
                 settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
                 settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = settings.SmoothPlanets = true;
             settings.FilterResolutionScale = 0.5f;

@@ -54,6 +54,11 @@ internal sealed partial class DecoStore
         internal DecoBatch.Shape Shape;
         // Draws its quad. Hidden: its own renderer does not draw.
         internal MaskGroup Group;
+        // The group of its range and last texture.
+        internal MaskGroup Home;
+        internal Texture2D HomeTexture;
+        // Changes with the corners.
+        internal int Stamp;
         internal bool Hidden;
 
         internal void Corners(Vector2 origin, Vector3[] points, int at) => MaskCorners(World - origin, Scale, Angle, Shift, Shape.Local, points, at);
@@ -195,6 +200,7 @@ internal sealed partial class DecoStore
             row.Shape = DecoBatch.Image(s.Sprite);
             if (plain && row.Shape is { } shape) row.Box.Cover(world, scale, angle, shift, shape.Size * .5f);
             else row.Box.Everywhere();
+            row.Stamp++;
             row.Moved = true;
             if (!row.Hidden) Move(row);
         }
@@ -233,9 +239,10 @@ internal sealed partial class DecoStore
     private void RestMasks(Camera camera)
     {
         if (masks.Count == 0 || (camera.cullingMask & 1 << masks[0].Mask.gameObject.layer) == 0) return;
-        bool all = Samurai();
+        bool all = Samurai(), any = false;
+        foreach (var row in masks) if (row.Shown) { any = true; break; }
         tests.Clear();
-        if (!all)
+        if (!all && any)
         {
             DecoBatch.Seen(camera, masked, tests);
             foreach (var d in testers) if (d && d.gameObject.activeInHierarchy) tests.Add(Area(d));

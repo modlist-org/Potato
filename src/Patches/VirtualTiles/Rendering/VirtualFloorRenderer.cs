@@ -216,6 +216,14 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             if (pages)
             {
                 instances ??= new FloorInstances(FloorInstances.Buffers);
+                try { instances.Reserve(); }
+                catch (Exception ex)
+                {
+                    // Too little memory for all of them. Play starts with a few and has a fallback of its own.
+                    Main.Warn($"Floor pages will grow during play: {ex.Message}");
+                    instances.Dispose();
+                    instances = new FloorInstances(FloorInstances.Buffers);
+                }
                 // Create the objects of the first pages now instead of in a frame of play.
                 int leaves = (store.Count + BoundsHierarchy.LeafSize - 1) / BoundsHierarchy.LeafSize;
                 for (int i = 0; i < Math.Min(leaves, instances.Pages.Length); i++)
@@ -359,10 +367,12 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             size.Equals(dimensions) && lastFilter == filter && lastStyle == style && lastPortal == portal &&
             lastOffsets == offsets && lastComments == comments && ((mask ^ layers) & (1 << top.Layer)) == 0;
         if (!geometry) InvalidatePages();
-        bool paint = geometry && mask == layers && pixelWidth == width && pixelHeight == height &&
+        // A background that joins this camera brings its own layer, which no page draws in.
+        int shownLayers = 1 << floorLayer | 1 << top.Layer | 1 << bottom.Layer;
+        bool paint = geometry && ((mask ^ layers) & shownLayers) == 0 && pixelWidth == width && pixelHeight == height &&
             animateSpeed == animation && lastCheckpoint == GCS.checkpointNum && lastNumbers == numbers && lastSwirl == GCS.FOOL_SWIRL &&
             lastGimmicks == hidden && lastVfx.Equals(vfx) && lastTrial == trial && lastPure == pure;
-        bool compatible = paint && lastRevision == store.Revision && lastPack == pack;
+        bool compatible = paint && mask == layers && lastRevision == store.Revision && lastPack == pack;
         if (!paint) paintEpoch++;
         bool sameTick = !editing && replayPass && frame == replayFrame && lastHit == hit &&
             replaySong == songTime && replayVersion == store.FrameVersion;
@@ -428,13 +438,15 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             {
                 int count = editor == null ? VirtualTileRuntime.CopyPriorityIds(tree.PriorityIds) : editor.Priorities(tree.PriorityIds);
                 int focus = count > 0 ? tree.PriorityIds[0] : store.LowerBound(songTime);
+                resting = false;
                 if (!pack || !tree.Resume(focus, count)) tree.Begin(view, songTime, focus, count);
+                else if (instanced && weaving) MarkWanted(tree.Probed, songTime, hit);
             }
             double clock = weaving ? store.ClockAt(songTime) : 0;
             if (weaving && !full) settled = store.SettledBy(clock);
             while (!complete && tree.Next(out int id, out bool priority))
             {
-                if (full && Woven(id) || Packed(id)) continue;
+                if (full && Woven(id) || Packed(id) || Rests(id)) continue;
                 if (!priority && !full)
                 {
                     if (grid.BodiesSubmitted >= VirtualRenderLimits.Bodies ||
@@ -470,6 +482,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
                     FloorGpuStats.Sampled++;
                     if (floor.TapsNeeded > 1 || pose.FlashColor != 0) replayPass = canReplay = false;
                     Emit(floor, pose, priority, (float)songTime);
+                    if (resting) NoteRest(id, pose);
                 }
             }
             if (editor != null && Visible(floorLayer))
@@ -675,9 +688,11 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     private void Emit(in FloorSample floor, in TilePose pose, bool priority, float songTime)
     {
+        shown = Shown.Nothing;
         if (!float.IsFinite(pose.Opacity) || pose.Scale.x == 0 || pose.Scale.y == 0 ||
             !float.IsFinite(pose.Scale.x) || !float.IsFinite(pose.Scale.y) || !float.IsFinite(pose.Scale.z) ||
             !float.IsFinite(pose.Euler.x) || !float.IsFinite(pose.Euler.y) || !float.IsFinite(pose.Euler.z)) return;
+        shown = Shown.Something;
         int layer = pose.Layer == 0 ? floorLayer : pose.Layer;
         bool body = pose.Opacity > 0 && pose.Body && Visible(layer);
         bool glow = editor == null && !pose.DisableGlow && float.IsFinite(pose.Glow) &&
@@ -686,6 +701,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         bool hasBottom = glow && (pose.Bottom || cacheLights) && bottom.Mesh != null && Visible(bottom.Layer);
         if (!body && !hasTop && !hasBottom)
         {
+            shown = Shown.Nothing;
             if (pose.Opacity <= 0 && lights.TryGetValue(floor.Id, out var fading))
             {
                 if (fading.Once(lightPass)) fading.Sample(top.Initial, activeFrame, false, floor.HoldLength >= 0, pose.Opacity, pose.Glow);
@@ -745,6 +761,11 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
                 topColor = light.Top;
                 if ((body || hasTop) && Woven(floor.Id)) Expose(floor.Id);
             }
+        }
+        if (passes == 0 && (template == null || template != templates.Simple))
+        {
+            shown = Shown.OffScreen;
+            shownReach = template == null ? 0 : Reach(template.Bounds);
         }
         if (passes == 0 || !tree.FullDetail && !grid.AdmitFloor(footprint, priority, pixelWidth, pixelHeight)) return;
         if (body)
@@ -1033,6 +1054,8 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
     internal void ResetAttempt()
     {
         activeCamera = null;
+        resting = false;
+        Array.Clear(rests, 0, rests.Length);
         lights.Clear();
         buffers?.Reset();
         packedCount = 0;

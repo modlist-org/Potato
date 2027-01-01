@@ -396,6 +396,15 @@ internal sealed partial class VirtualFixture
                     Check(small(run with { Blend = DecorationBlendMode.LinearDodge }, 0, true) == (used == 1 ? (empty == 1 ? 3 : 2) : (empty == 1 ? 5 : 4)), "hw add program selection");
                     Check(small(run with { Blend = DecorationBlendMode.Screen }, 0, true) == (empty == 1 ? 5 : 4), "hw screen program selection");
                 }
+            // A draw remembers how many keys its choice looked at, so one more image asks again.
+            var slotsType = view.GetNestedType("Slots", AccessTools.all);
+            var draws = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(slotsType);
+            var parts = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(DecoBatch.DecoPage));
+            AccessTools.Field(typeof(DecoBatch.DecoPage), "Runs").SetValue(parts, new[] { Draw(2, 1) });
+            AccessTools.Field(slotsType, "page").SetValue(draws, parts);
+            AccessTools.Field(slotsType, "looked").SetValue(draws, new int[0]);
+            Check((int)AccessTools.DeclaredMethod(slotsType, "Program").Invoke(draws, new object[] { 0, 0 }) == 6 &&
+                ((int[])AccessTools.Field(slotsType, "looked").GetValue(draws))[0] == 2, "program of a draw");
         }
         finally
         {

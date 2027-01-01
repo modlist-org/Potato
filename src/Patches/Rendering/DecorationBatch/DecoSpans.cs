@@ -108,7 +108,8 @@ internal static partial class DecoBatch
 
             private void FindBlocks(View v)
             {
-                if (!v.SpansWork) return;
+                // Lossy: the corners of a block round differently from those of the whole image.
+                if (!Main.Settings.DrawFilledParts || !v.SpansWork) return;
                 var found = new uint[members.Length][];
                 var starts = new int[members.Length + 1];
                 var uses = new Dictionary<uint[], int>();
