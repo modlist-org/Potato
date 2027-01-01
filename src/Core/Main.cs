@@ -169,6 +169,7 @@ public static class Main
     }
 
     private static Texture2D logo;
+    private static GUIStyle brandTitle;
 
     private static Texture2D LoadLogo()
     {
@@ -184,16 +185,26 @@ public static class Main
     private static void OnGUI(ModEntry entry)
     {
         var registry = Context.Registry;
+        GUILayout.Space(10);
         GUILayout.BeginHorizontal();
         logo ??= LoadLogo();
         if (logo)
         {
-            GUILayout.Label(logo, GUIStyle.none, GUILayout.Width(26), GUILayout.Height(26));
-            GUILayout.Space(6);
+            GUI.DrawTexture(GUILayoutUtility.GetRect(80, 80, GUILayout.ExpandWidth(false)), logo, ScaleMode.ScaleToFit);
+            GUILayout.Space(14);
         }
-        GUILayout.Label($"Potato v{entry.Info.Version}   |   {(active ? "Active" : "Inactive")}: " +
+        GUILayout.BeginVertical(GUILayout.MinHeight(80), GUILayout.ExpandHeight(false));
+        GUILayout.FlexibleSpace();
+        brandTitle ??= new GUIStyle(GUI.skin.label) { fontSize = 34, fontStyle = FontStyle.Bold, fixedHeight = 0 };
+        GUILayout.Label("Potato", brandTitle);
+        GUILayout.Label($"v{entry.Info.Version}   |   {(active ? "Active" : "Inactive")}: " +
                         $"{registry.Applied.Count} modules / {registry.PatchCount} patches");
         if (registry.Failures.Count > 0) GUILayout.Label($"Warning: {registry.Failures.Count} failed");
+        GUILayout.FlexibleSpace();
+        GUILayout.EndVertical();
+        GUILayout.FlexibleSpace();
+        GUILayout.BeginVertical(GUILayout.Height(80));
+        GUILayout.FlexibleSpace();
         if (GUILayout.Button("Reset Defaults", GUILayout.ExpandWidth(false)))
         {
             Context.Settings = new PotatoSettings();
@@ -202,7 +213,10 @@ public static class Main
             pendingChanges = true;
             ResetSampling();
         }
+        GUILayout.FlexibleSpace();
+        GUILayout.EndVertical();
         GUILayout.EndHorizontal();
+        GUILayout.Space(12);
 
         foreach (var failure in registry.Failures)
             GUILayout.Label($"Disabled {failure.Key.Id}: {failure.Value}");
