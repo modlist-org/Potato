@@ -41,6 +41,14 @@ public static partial class PlayerCheck
             t.Apply();
             sprites45[i] = Sprite.Create(t, new Rect(0, 0, w, h), new Vector2(.5f, .5f), 100, 0, SpriteMeshType.FullRect);
         }
+        var store = new DecoStore(1);
+        store.At(0).Sprite = sprites45[0];
+        store.SetImage(0, null, new Vector2(26, 27));
+        Check(store.At(0).TextureScale == new Vector2(2, 3), "Original size per axis");
+        store.SetImage(0, null, new Vector2(0, 9));
+        store.At(0).Sprite = null;
+        store.SetImage(0, null, new Vector2(13, 9));
+        Check(store.At(0).TextureScale == new Vector2(2, 3), "Keep scale for zero size or missing sprite");
         cameras45 = new Camera[2];
         targets45 = new RenderTexture[2];
         for (int i = 0; i < 2; i++)

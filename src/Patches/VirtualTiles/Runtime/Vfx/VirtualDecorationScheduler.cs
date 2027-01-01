@@ -441,9 +441,9 @@ internal sealed class VirtualDecorationScheduler
         }
         if (m.Image == null) return;
         var image = m.Image;
-        if (d is null && !image.Size.HasValue && !image.Crop.HasValue && !image.Smooth.HasValue && image.Mask != MaskingType.Mask)
+        if (d is null && !image.Crop.HasValue && !image.Smooth.HasValue && image.Mask != MaskingType.Mask)
         {
-            if (image.File != null) logical.SetImage(id, image.File);
+            if (image.File != null || image.Size.HasValue) logical.SetImage(id, image.File, image.Size);
             // Mask depths have no effect on a row that is not a mask.
             if (image.Mask.HasValue) logical.SetMask(id, image.Mask.Value);
             return;

@@ -143,15 +143,24 @@ internal sealed partial class DecoStore
         Mark(id, DecoDirty.Pose);
     }
 
-    internal void SetImage(int id, string file)
+    private static void ApplyOriginalSize(ref DecoState s, Vector2 size)
     {
-        if (file == null) return;
-        manager.imageHolder.customSprites.TryGetValue(file, out var image);
+        if (size.x == 0 || size.y == 0 || !s.Sprite) return;
+        var texture = s.Sprite.texture;
+        if (!texture) return;
+        int width = PaddedImages.Width(texture), height = PaddedImages.Height(texture);
+        if (width != 0 && height != 0) s.TextureScale = new Vector2(size.x / width, size.y / height);
+    }
+
+    internal void SetImage(int id, string file, Vector2? size)
+    {
         ref var s = ref states[id];
-        if (s.Native is scrVisualDecoration native) { native.SetSprite(image); return; }
-        if (s.Native is scrParticleDecoration particle) { particle.SetSprite(image); return; }
-        if (s.Native is not null) return;
-        s.Sprite = image?.sprite;
+        if (file != null)
+        {
+            manager.imageHolder.customSprites.TryGetValue(file, out var image);
+            s.Sprite = image?.sprite;
+        }
+        if (size.HasValue) ApplyOriginalSize(ref s, size.Value);
         Mark(id, DecoDirty.Image | DecoDirty.Pose | DecoDirty.Visibility);
     }
 

@@ -342,6 +342,13 @@ internal sealed partial class VirtualFixture
             Project(d);
             Check(Classify(d, true).Rows.SequenceEqual(edit.Rows), "Return classification");
         }
+        Write("{\"floor\":1,\"eventType\":\"MoveDecorations\",\"tag\":\"moved\",\"decorationImage\":\"new.png\",\"originalSize\":[1920,1920]}");
+        using (var d = Open(path))
+        {
+            Project(d, true);
+            var play = Classify(d, false);
+            Check(play.Rows[4] && play.Store.At(4).CanSwap, "Play virtual image swap with original size");
+        }
         Write("{\"floor\":1,\"eventType\":\"CallMethod\",\"method\":\"x\"}");
         using (var d = Open(path))
         {

@@ -65,7 +65,7 @@ internal sealed partial class DecoStore
 
     // Mask depths only matter to mask sources. EditsMask keeps those native.
     private static bool NativeMove(LevelEvent e) =>
-        OriginalSizeField.Used(e) || CropPivotOffsetField.Used(e) || ImageSmoothingField.Used(e) ||
+        CropPivotOffsetField.Used(e) || ImageSmoothingField.Used(e) ||
         MaskingTypeField.Used(e) && MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask ||
         RelativeToField.Used(e) && RelativeToField.Get<DecPlacementType>(e) is
             DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet;
@@ -418,6 +418,7 @@ internal sealed partial class DecoStore
             bool move = e.eventType == E.MoveDecorations;
             bool exclude = native || !move || NativeMove(e), edits = move && EditsMask(e);
             bool scale = move && ScaleField.Used(e);
+            bool resize = move && OriginalSizeField.Used(e);
             bool zero = scale && DurationField.Get<float>(e) == 0 && ScaleField.Get<Vector2>(e).Equals(Vector2.zero);
             bool type = move && MaskingTypeField.Used(e), hides = move && VisibleField.Used(e) && !VisibleField.Get<bool>(e);
             bool mask = move && MaskingTypeField.Used(e) && MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask;
@@ -430,7 +431,7 @@ internal sealed partial class DecoStore
                     states[id].External && (e.eventType == E.SetParticle || FloorObject.Accepts(e)))) continue;
                 masked[id] |= type && states[id].Source.eventType == E.AddDecoration;
                 hidden[id] |= hides;
-                states[id].CanSwap |= type;
+                states[id].CanSwap |= type || resize;
                 if (exclude || edits && source[id]) RejectRow(id, native ? Reject.NativeReader : Reject.Move, entry.Key);
                 if (depth.HasValue) Reserve(id, depth.Value, !zero || exclude);
                 else if (scale && !zero) independentScale[id] = true;
@@ -459,9 +460,8 @@ internal sealed partial class DecoStore
         s.Crop = CropPivotOffsetField.Get<Vector2>(e) / 100f;
         s.Scale = ScaleField.Get<Vector2>(e) / 100f;
         s.Multiplier = Vector2.one * ScaleMultiplierField.Get(e, 1f);
-        Vector2 size = OriginalSizeField.Get<Vector2>(e);
-        s.TextureScale = size.x == 0 || size.y == 0 ? Vector2.one :
-            new Vector2(size.x / PaddedImages.Width(image.texture), size.y / PaddedImages.Height(image.texture));
+        s.TextureScale = Vector2.one;
+        ApplyOriginalSize(ref s, OriginalSizeField.Get<Vector2>(e));
         s.Tile = TileField.Get<Vector2>(e);
         s.LockRotation = LockRotationField.Get<bool>(e);
         s.LockScale = LockScaleField.Get<bool>(e);
