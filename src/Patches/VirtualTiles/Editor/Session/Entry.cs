@@ -593,6 +593,7 @@ internal sealed partial class EditorSession
                 ADOBase.conductor.gameObject.SetActive(false);
                 scrFlash.FlashKill();
                 scrCamera.instance.SetupRTCam(false);
+                scrVfxPlus.instance.camAngle = 0f;
                 game.decManager.ShowEmptyDecorations(true);
                 game.decManager.ToggleClickableBoxColliderForLevelEditor(true);
                 Cursor.visible = true;

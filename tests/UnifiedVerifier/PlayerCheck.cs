@@ -144,6 +144,7 @@ public static partial class PlayerCheck
         {
             additive = true;
             ADOBase.controller.paused = true;
+            if (Probe43 == "floorgpu45") scrVfxPlus.instance.camAngle = 47f;
             SceneManager.LoadScene("scnEditor", LoadSceneMode.Additive);
             return;
         }

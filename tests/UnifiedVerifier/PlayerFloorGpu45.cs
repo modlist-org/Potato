@@ -19,6 +19,8 @@ public static partial class PlayerCheck
     static IEnumerator FloorGpu45(scnEditor editor)
     {
         yield return null;
+        Check(scrVfxPlus.instance.camAngle == 0 && Quaternion.Angle(editor.camera.transform.rotation, Quaternion.identity) < .01f,
+            "CLS rotation leaked into the editor");
         Transport45();
         Ties45();
         Submeshes45();

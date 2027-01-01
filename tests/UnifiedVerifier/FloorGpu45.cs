@@ -568,6 +568,8 @@ internal sealed partial class VirtualFixture
         s.Add(Animate45(104, TrackAnimationType.None, TrackAnimationType2.None), 2);
         s.Add(Animate45(254, TrackAnimationType.None, TrackAnimationType2.Retract), 3);
         s.Add(Animate45(256, TrackAnimationType.None, TrackAnimationType2.None), 4);
+        s.Add(Animate45(300, TrackAnimationType.None, TrackAnimationType2.Retract), 5);
+        s.Add(Animate45(304, TrackAnimationType.None, TrackAnimationType2.None), 6);
         Build(s);
         // The 4.4 path excludes the neighbours for the whole song.
         for (int id = 95; id < 110; id++)
@@ -576,15 +578,28 @@ internal sealed partial class VirtualFixture
         s.Seek(0, 0, new VirtualFixture());
         var pages = new Pages45(s);
         var view = Pages45.View(0, 10000);
-        int split = 0, whole = 0;
-        for (int frame = 1; frame < 8200; frame++)
+        int split = 0, whole = 0, replayed = 0;
+        for (int frame = 1; frame < 9300; frame++)
         {
             double song = frame / 60d;
             Step45(s, song);
             // Sample the quiet stretches lightly and every frame near a departure.
-            if (frame % 50 != 0 && !(song > 50 && song < 53) && !(song > 127 && song < 130)) continue;
+            if (frame % 50 != 0 && !(song > 50 && song < 53) && !(song > 127 && song < 130) && !(song > 150 && song < 153)) continue;
             var drawn = pages.Draw(song, view);
             var held = new HashSet<int>(drawn.SelectMany(p => Enumerable.Range(p.First, p.Bodies)));
+            if (song > 150 && held.Count < s.Count && drawn.Any(p => p.First == 0 && p.End == 256))
+            {
+                var tree = pages.Tree;
+                while (tree.ProbeLeaf(out _, out _)) { }
+                tree.Drop(0);
+                Check(tree.Resume(0, 0), "resume split page");
+                AccessTools.Method(typeof(VirtualFloorRenderer), "MarkWanted").Invoke(pages.Renderer, new object[] { song, 0 });
+                var replay = new HashSet<int>();
+                while (tree.Next(out int tile, out _)) replay.Add(tile);
+                for (int tile = 256; tile < s.Count; tile++)
+                    if (!held.Contains(tile)) Check(replay.Contains(tile), $"lost dynamic tile {tile} after dropping a whole leaf");
+                replayed++;
+            }
             bool any = false;
             for (int id = 0; id < s.Count; id++)
             {
@@ -603,7 +618,7 @@ internal sealed partial class VirtualFixture
             if (any) split++;
             else { whole++; Check(held.Count == s.Count && drawn.Count == 2, $"idle page did not recover at {song}: {drawn.Count}"); }
         }
-        Check(split > 20 && whole > 100, $"retract coverage {split}/{whole}");
+        Check(split > 20 && whole > 100 && replayed > 0, $"retract coverage {split}/{whole}/{replayed}");
         Console.WriteLine($"4.5 Retract: the next three floors stay out of the page for {split} frames and return after PASS");
     }
 

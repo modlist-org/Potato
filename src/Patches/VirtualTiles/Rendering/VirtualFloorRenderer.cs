@@ -440,7 +440,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
                 int focus = count > 0 ? tree.PriorityIds[0] : store.LowerBound(songTime);
                 resting = false;
                 if (!pack || !tree.Resume(focus, count)) tree.Begin(view, songTime, focus, count);
-                else if (instanced && weaving) MarkWanted(tree.Probed, songTime, hit);
+                else if (instanced && weaving) MarkWanted(songTime, hit);
             }
             double clock = weaving ? store.ClockAt(songTime) : 0;
             if (weaving && !full) settled = store.SettledBy(clock);

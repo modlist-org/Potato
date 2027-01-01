@@ -723,7 +723,7 @@ internal sealed class BoundsHierarchy
     private uint[] wanted = Array.Empty<uint>();
     private bool sparse;
     private int leafWord = -1, leafFirst;
-    internal int Probed => probeCount;
+    internal ReadOnlySpan<(int First, int End)> Probed => probed.AsSpan(0, probeCount);
 
     // One bit for each floor of the probed leaves. The caller fills it, and Next then leaves out the floors without one.
     internal uint[] Want()

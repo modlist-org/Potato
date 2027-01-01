@@ -35,16 +35,17 @@ internal sealed partial class VirtualFloorRenderer
     }
 
     // Tells the traversal which floors of the probed leaves it still has to visit.
-    private void MarkWanted(int leafCount, double song, int hit)
+    private void MarkWanted(double song, int hit)
     {
-        if (leafCount > leaves.Length) return;
+        // Drop compacts the replay list after whole pages have been submitted.
+        var remaining = tree.Probed;
         int ranges = packedCount;
         for (int i = 0; i < packedCount; i++) ranges = (ranges * 31 + packedRanges[i].First) * 31 + packedRanges[i].End;
         var wanted = tree.Want();
         const int words = BoundsHierarchy.LeafSize / RestBits;
-        for (int i = 0; i < leafCount; i++)
+        for (int i = 0; i < remaining.Length; i++)
         {
-            var (first, end) = leaves[i];
+            var (first, end) = remaining[i];
             var want = wanted.AsSpan(i * words, words);
             if (Woven(first)) { want.Clear(); continue; }
             for (int word = 0; word < words; word++)
