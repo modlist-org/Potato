@@ -29,6 +29,51 @@ static partial class Program
         static int played;
 
         static bool Live(ref bool __result) { __result = true; return false; }
+        static object[] rendered;
+        static bool Collect(System.Collections.IEnumerable __5)
+        {
+            rendered = __5.Cast<object>().ToArray();
+            return false;
+        }
+
+        static void CheckRendererAudio(string path, scrConductor c)
+        {
+            var assembly = System.Reflection.Assembly.LoadFrom(path);
+            var spec = assembly.GetType("ADOFAIRenderer.API.Audio.AudioEventSpec", true);
+            var h = new Harmony("tests.renderer.audio");
+            var active = AccessTools.Field(typeof(RendererAudio), "timelineActive");
+            var old = active.GetValue(null);
+            try
+            {
+                RendererAudio.Attach(h, assembly);
+                active.SetValue(null, (Func<bool>)(() => true));
+                captureDelta = 1f / 60;
+                var mixer = assembly.GetType("ADOFAIRenderer.Util.Audio.OfflineAudioMixer", true);
+                var seal = mixer.GetMethod("SealStaticEvents");
+                h.Patch(seal, prefix: new HarmonyMethod(typeof(AudioTransport), nameof(Collect)) { priority = Priority.Last });
+                c.PlayHitTimes();
+                var user = RendererAudio.SongEvent("sndTest", .25, .75, .75f);
+                var events = Array.CreateInstance(spec, 1);
+                events.SetValue(user, 0);
+                seal.Invoke(FormatterServices.GetUninitializedObject(mixer), new object[] { 0d, 0d, 1d, 1d, null, events });
+                object Get(object item, string name) => spec.GetProperty(name).GetValue(item);
+                Require(rendered.Length == 10002 && rendered[0] == user && (bool)Get(user, "Loop") &&
+                    (double)Get(user, "EndTime") == .75 && (float)Get(user, "Volume") == .5f, "Renderer hold / user events");
+                var hit = rendered[1];
+                Runtime.Store.Read(1, out var floor);
+                Require((string)Get(hit, "ClipKey") == "sndHat" && Get(hit, "TimeBase").ToString() == "SongTime" &&
+                    Get(hit, "Category").ToString() == "hitsound" && !(bool)Get(hit, "Loop") &&
+                    Math.Abs((double)Get(hit, "StartTime") - floor.EntryTime) < 1e-8, "Renderer virtual hit");
+                Console.WriteLine("Renderer Audio API: virtual hits, hold loop and user event PASS");
+            }
+            finally
+            {
+                rendered = null;
+                captureDelta = 0;
+                active.SetValue(null, old);
+                h.UnpatchAll(h.Id);
+            }
+        }
         static bool StopSounds() { Mixer.StopSounds(); return false; }
         static bool Play(string __0, double __1)
         {
@@ -130,7 +175,7 @@ static partial class Program
                 foreach (int seconds in new[] { 5, 60 })
                 {
                     madeFrames = seconds * rate;
-                    var pcm = new HitsoundClipBank(rate, true).Read(made);
+                    var pcm = new HitsoundClipBank(rate).Read(made);
                     Require(pcm != null == (seconds == 5), $"clip of {seconds} s in the premixer bank");
                 }
                 Console.WriteLine("Long PlaySound clip stays with the game PASS");
@@ -188,6 +233,7 @@ static partial class Program
                 Mixer.Install();
                 VirtualFixture.Build(s, 10000000);
                 VirtualAttachmentsBridge.Index(s, 1, new(), HitSound.Hat);
+                if (Environment.GetEnvironmentVariable("RendererFixture") is string path) CheckRendererAudio(path, c);
                 c.PlayHitTimes();
                 Require(Field<bool>(typeof(VirtualAudioBridge), "premixed"), "initial schedule");
                 Invoke(typeof(Mixer), "PrepareEffects", c, null);

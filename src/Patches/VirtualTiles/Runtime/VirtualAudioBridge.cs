@@ -62,6 +62,7 @@ internal static class VirtualAudioBridge
     private static double start, offset, now;
     private static float pitch;
     private static bool premixed, pending;
+    internal static bool Rendering { get; private set; }
 
     internal static void Reset()
     {
@@ -72,7 +73,7 @@ internal static class VirtualAudioBridge
     private static void ClearSchedule()
     {
         if (premixed) PotatoHitsoundPremixer.StopSounds();
-        premixed = pending = false;
+        Rendering = premixed = pending = false;
         stockWindow.Clear();
         holds?.Dispose();
         hits?.Dispose();
@@ -110,6 +111,14 @@ internal static class VirtualAudioBridge
         ___nextExtraTickToSchedule = ___nextHitSoundToSchedule = ___nextHoldSoundToSchedule = int.MaxValue;
         pending = !Running || !c.song || !(c.song.pitch > 0);
         if (pending) return false;
+        Rendering = RendererAudio.TimelineActive;
+        if (Rendering)
+        {
+            // Renderer reads these lists even when virtual play skipped the stock method.
+            var fields = Traverse.Create(c);
+            fields.Field("hitSoundsData").GetValue<System.Collections.IList>()?.Clear();
+            fields.Field("holdSoundsData").GetValue<System.Collections.IList>()?.Clear();
+        }
         if (!GCS.d_hitsounds) return false;
         first = (uint)GCS.checkpointNum >= Store.Count ? 1 : GCS.checkpointNum + 1;
         last = PortalId;
@@ -129,8 +138,13 @@ internal static class VirtualAudioBridge
                 if (t > now) c.extraTicksCountdown.Add(new scrConductor.ExtraTickData(t, left - 1, f.Speed));
             }
         }
-        premixed = PotatoHitsoundPremixer.Begin(c);
-        if (premixed)
+        premixed = !Rendering && PotatoHitsoundPremixer.Begin(c);
+        if (Rendering)
+        {
+            // The Renderer collector owns countdown ticks and the ending cymbal.
+            extra = c.extraTicksCountdown.Count;
+        }
+        else if (premixed)
         {
             using var notes = Hits(c);
             using var held = Holds(c);
@@ -153,11 +167,11 @@ internal static class VirtualAudioBridge
                 double t = c.GetCountdownTime(i);
                 if (t <= now) continue;
                 ___countdownTimes[i] = t;
-                if (premixed || ReserveStock(t))
+                if (!Rendering && (premixed || ReserveStock(t)))
                     PotatoHitsoundPremixer.Countdown("sndHat", t, c.hitSoundGroup, c.hitSoundVolume, 10);
             }
         }
-        if (c.playCountdownHihats && c.playEndingCymbal)
+        if (!Rendering && c.playCountdownHihats && c.playEndingCymbal)
         {
             Store.Read(last, out var f);
             double t = start + f.EntryTime / pitch + offset;
@@ -166,6 +180,19 @@ internal static class VirtualAudioBridge
         }
         if (premixed) PotatoHitsoundPremixer.Commit();
         return false;
+    }
+
+    internal static IEnumerable<object> RenderSounds()
+    {
+        if (!Rendering || !GCS.d_hitsounds) yield break;
+        foreach (var cursor in new[] { Hits(owner), Holds(owner) })
+        using (cursor)
+            while (cursor.MoveNext())
+            {
+                var s = cursor.Current;
+                if (s.End <= 0 || s.End > s.At)
+                    yield return RendererAudio.SongEvent(s.Name, s.At - start, s.End > 0 ? s.End - start : null, s.Volume);
+            }
     }
 
     private static readonly string[] HoldStartNames = BuildHoldNames<HoldStartSound>("sndHeldbeatStart");
@@ -417,6 +444,8 @@ internal static class VirtualAudioBridge
     private static void Drain(scrConductor c)
     {
         if (!ReferenceEquals(owner, c) || !Running || !Live) return;
+        if (Rendering && RendererAudio.TimelineActive) return;
+        if (Rendering) pending = true;
         if (!GCS.d_hitsounds)
         {
             if (premixed || hits != null || holds != null || extra < c.extraTicksCountdown.Count)

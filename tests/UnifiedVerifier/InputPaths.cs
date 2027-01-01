@@ -237,13 +237,6 @@ static partial class Program
                             $"HitsoundConvolver sparse frame {at + i} after {from}");
                     }
                 }
-            var offline = new OfflineHitsounds(44100);
-            var mixBuffer = AccessTools.Field(typeof(OfflineHitsounds), "buffer");
-            offline.Mix(0, new double[666], 2, 1);
-            object firstBuffer = mixBuffer.GetValue(offline);
-            offline.Mix(333, new double[668], 2, 1);
-            offline.Mix(667, new double[666], 2, 1);
-            Require(ReferenceEquals(firstBuffer, mixBuffer.GetValue(offline)), "OfflineHitsounds keeps both frame lengths");
             using (var lease = ScratchList<int>.Rent()) for (int i = 0; i < 5000; i++) lease.Value.Add(i);
             using (var lease = ScratchList<int>.Rent()) Require(lease.Value.Capacity >= 5000, "ScratchList keeps its capacity");
             var lvl = new HitsoundLeveler(44100);

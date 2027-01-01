@@ -232,29 +232,6 @@ static partial class Program
         Console.WriteLine("OFF: 0 owned patches");
     }
 
-    // The encoder mixes late and in its own block size. A stop must cut at its sample, not when the encoder sees it.
-    static void OfflineMix()
-    {
-        var pcm = new HitsoundPcm(Enumerable.Repeat(.25f, 3000).ToArray(), 1, 48000, 48000);
-        var plan = new HitsoundTimeline(48000);
-        plan.Add(pcm, 1000, 1);
-        plan.Add(pcm, 6000, 1);
-        plan.Finish();
-        var sounds = new OfflineHitsounds(48000);
-        sounds.Publish(0, plan);
-        sounds.Publish(7000, null);
-        var output = new double[10000 * 2];
-        for (int at = 0; at < 10000; at += 735)
-            sounds.Mix(at, output.AsSpan(at * 2, Math.Min(735, 10000 - at) * 2), 2, .5);
-        for (int i = 0; i < output.Length; i++)
-        {
-            int frame = i / 2;
-            double expected = frame is >= 1000 and < 4000 or >= 6000 and < 7000 ? .125 : 0;
-            Require(Math.Abs(output[i] - expected) < 1e-6, $"offline hitsound sample {frame}: {output[i]} != {expected}");
-        }
-        Console.WriteLine("Offline hitsound mix PASS");
-    }
-
     static void HitsoundLevels()
     {
         const int rate = 48000;
@@ -311,9 +288,8 @@ static partial class Program
         int patches = ctx.Registry.PatchCount;
         Require(ctx.Settings.UseHitsoundPremixer && PotatoHitsoundPremixer.Enabled, "premixer default");
         captureDelta = 1f / 60;
-        Require(!PotatoHitsoundPremixer.Enabled, "premixer active in a capture without the renderer mix");
+        Require(!PotatoHitsoundPremixer.Enabled, "premixer active during capture");
         captureDelta = 0;
-        OfflineMix();
         HitsoundLevels();
         foreach (bool on in new[] { false, true })
         {
