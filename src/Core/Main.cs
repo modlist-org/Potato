@@ -168,10 +168,29 @@ public static class Main
         return true;
     }
 
+    private static Texture2D logo;
+
+    private static Texture2D LoadLogo()
+    {
+        using var stream = typeof(Main).Assembly.GetManifestResourceStream("Potato.logo.png");
+        if (stream == null) return null;
+        using var reader = new System.IO.BinaryReader(stream);
+        var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave };
+        if (texture.LoadImage(reader.ReadBytes((int)stream.Length), true)) return texture;
+        UnityEngine.Object.Destroy(texture);
+        return null;
+    }
+
     private static void OnGUI(ModEntry entry)
     {
         var registry = Context.Registry;
         GUILayout.BeginHorizontal();
+        logo ??= LoadLogo();
+        if (logo)
+        {
+            GUILayout.Label(logo, GUIStyle.none, GUILayout.Width(26), GUILayout.Height(26));
+            GUILayout.Space(6);
+        }
         GUILayout.Label($"Potato v{entry.Info.Version}   |   {(active ? "Active" : "Inactive")}: " +
                         $"{registry.Applied.Count} modules / {registry.PatchCount} patches");
         if (registry.Failures.Count > 0) GUILayout.Label($"Warning: {registry.Failures.Count} failed");

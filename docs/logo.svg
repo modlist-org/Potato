@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Potato</title>
+  <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+    <rect width="512" height="512" fill="#fff"/>
+    <circle cx="388" cy="124" r="100" fill="#000"/>
+    <g fill="#000">
+      <ellipse cx="164" cy="222" rx="25" ry="14" transform="rotate(-42 164 222)"/>
+      <ellipse cx="226" cy="354" rx="17" ry="11" transform="rotate(18 226 354)"/>
+      <ellipse cx="352" cy="338" rx="27" ry="14" transform="rotate(-28 352 338)"/>
+    </g>
+  </mask>
+  <rect width="512" height="512" rx="112" fill="#b08d48"/>
+  <g transform="translate(256 256) scale(.72) translate(-254.5 -259)">
+    <path fill="#fff" mask="url(#cut)" d="M150 122C206 66 300 56 372 92C446 130 444 206 462 268C486 352 436 446 336 460C264 470 226 436 166 426C82 412 32 352 42 274C50 210 102 170 150 122Z"/>
+    <circle fill="#fff" cx="388" cy="124" r="68"/>
+  </g>
+</svg>

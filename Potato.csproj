@@ -27,6 +27,7 @@
     <InternalsVisibleTo Include="UnifiedVerifier" />
     <InternalsVisibleTo Include="PotatoBenchmarks" />
     <Compile Include="src/**/*.cs" />
+    <EmbeddedResource Include="src/Core/logo.png" LogicalName="Potato.logo.png" />
     <NativeSource Include="native/build.sh;native/c/*.c;native/c/*.h" />
     <Reference Include="$(Managed)/mscorlib.dll;$(Managed)/System.dll;$(Managed)/System.Core.dll;$(Managed)/System.Xml.dll;$(Managed)/netstandard.dll" Private="false" />
     <Reference Include="$(Managed)/UnityEngine*.dll;$(Managed)/Unity.TextMeshPro.dll;$(Managed)/Unity.Addressables.dll;$(Managed)/Unity.ResourceManager.dll" Private="false" />
