@@ -362,7 +362,7 @@ static partial class Program
         var sapphire = Load("Sapphire/Sapphire.dll");
         h.CreateClassProcessor(sapphire.GetType("Sapphire.MagicShapePlayPatch", true)).Patch();
         var stats = Load("PeekingStats_Beyond_Linux/PeekingStats_Beyond.dll");
-        var renderer = Load("ADOFAI Renderer/ADOFAIRenderer.dll");
+        var renderer = Load("ADOFAI Renderer/ADOFAIRenderer.Core.dll");
         foreach (var type in new[] {
             stats.GetType("PeekingStats_Beyond.Patches.IngameSyncPatches+ScrPlanet_MoveToNextFloor_FreeroamPatch", true),
             renderer.GetType("ADOFAIRenderer.Patch.Game.FreeroamMacroPatch+PlanetMoveToNextFloorPatch", true) })

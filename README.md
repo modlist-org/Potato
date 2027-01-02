@@ -5,7 +5,7 @@
 A Unity Mod Manager mod for smoother playback and faster loading of dense levels in **A Dance of Fire and Ice**.
 
 [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
-![v0.1.0](https://img.shields.io/badge/version-v0.1.0-287a65)
+![v0.1.1](https://img.shields.io/badge/version-v0.1.1-287a65)
 ![ADOFAI / UMM](https://img.shields.io/badge/ADOFAI-UMM-526179)
 ![OpenGL · Vulkan · D3D11 · Metal](https://img.shields.io/badge/OpenGL%20%C2%B7%20Vulkan%20%C2%B7%20D3D11%20%C2%B7%20Metal-454c59)
 

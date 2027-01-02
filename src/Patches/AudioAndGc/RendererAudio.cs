@@ -28,7 +28,7 @@ internal static class RendererAudio
         var active = (Func<bool>)AccessTools.PropertyGetter(manager, "IsCapturingActive").CreateDelegate(typeof(Func<bool>));
         append = (Func<object, object>)AccessTools.DeclaredMethod(typeof(RendererAudio), nameof(AppendVirtualSounds))
             .MakeGenericMethod(spec).CreateDelegate(typeof(Func<object, object>));
-        createEvent = BuildEventFactory(spec);
+            SongEvent = BuildEventFactory(spec);
         harmony.Patch(seal, prefix: new HarmonyMethod(typeof(RendererAudio), nameof(Seal)));
         timelineActive = active;
         return true;
@@ -36,7 +36,8 @@ internal static class RendererAudio
 
     // UI jobs have no RenderSession callback. Stream API events into the same song-time batch
     // as user events before Renderer seals it, without retaining a second chart-sized list.
-    private static Func<string, double, double?, float, object> createEvent;
+    // Renderer applies the category gain to both stock and API events.
+    internal static Func<string, double, double?, float, object> SongEvent { get; private set; }
     private static Func<object, object> append;
     private static void Seal(object[] __args)
     {
@@ -44,9 +45,6 @@ internal static class RendererAudio
     }
     private static object AppendVirtualSounds<T>(object events) =>
         ((IEnumerable<T>)events ?? Array.Empty<T>()).Concat(VirtualAudioBridge.RenderSounds().Cast<T>());
-
-    internal static object SongEvent(string key, double at, double? end, float volume) =>
-        createEvent(key, at, end, volume * (2f / 3f)); // API applies clip gain; game effects also scale by 2/3.
 
     private static Func<string, double, double?, float, object> BuildEventFactory(Type spec)
     {

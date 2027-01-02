@@ -2,7 +2,7 @@
   "Id": "Potato",
   "DisplayName": "Potato",
   "Author": "modlist.org",
-  "Version": "0.1.0",
+  "Version": "0.1.1",
   "ManagerVersion": "0.22.14.0",
   "AssemblyName": "Potato.dll",
   "EntryMethod": "Potato.Main.Load"

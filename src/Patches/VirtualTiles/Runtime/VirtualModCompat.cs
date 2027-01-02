@@ -200,7 +200,7 @@ internal static class QuartzHooks
 
     private static bool RendererHook(MethodBase target, string kind, MethodInfo hook)
     {
-        if (hook?.DeclaringType == null || hook.Name != kind || hook.Module.Assembly.GetName().Name != "ADOFAIRenderer") return false;
+        if (hook?.DeclaringType == null || hook.Name != kind || hook.Module.Assembly.GetName().Name != "ADOFAIRenderer.Core") return false;
         // The prefix only gates visible labels. The final native hit still goes through it.
         if (target.DeclaringType == typeof(scrHitTextManager) && target.Name == "ShowHitText" && kind == "Prefix")
             return hook.DeclaringType.FullName == "ADOFAIRenderer.Patch.Game.scrHitTextManagerPatch" && Hash(hook) == 0xCEABF53A;

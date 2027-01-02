@@ -58,10 +58,11 @@ static partial class Program
                 seal.Invoke(FormatterServices.GetUninitializedObject(mixer), new object[] { 0d, 0d, 1d, 1d, null, events });
                 object Get(object item, string name) => spec.GetProperty(name).GetValue(item);
                 Require(rendered.Length == 10002 && rendered[0] == user && (bool)Get(user, "Loop") &&
-                    (double)Get(user, "EndTime") == .75 && (float)Get(user, "Volume") == .5f, "Renderer hold / user events");
+                    (double)Get(user, "EndTime") == .75 && (float)Get(user, "Volume") == .75f, "Renderer hold / user events");
                 var hit = rendered[1];
                 Runtime.Store.Read(1, out var floor);
-                Require((string)Get(hit, "ClipKey") == "sndHat" && Get(hit, "TimeBase").ToString() == "SongTime" &&
+                Require((string)Get(hit, "ClipKey") == "sndHat" && (float)Get(hit, "Volume") == c.hitSoundVolume &&
+                    Get(hit, "TimeBase").ToString() == "SongTime" &&
                     Get(hit, "Category").ToString() == "hitsound" && !(bool)Get(hit, "Loop") &&
                     Math.Abs((double)Get(hit, "StartTime") - floor.EntryTime) < 1e-8, "Renderer virtual hit");
                 Console.WriteLine("Renderer Audio API: virtual hits, hold loop and user event PASS");
